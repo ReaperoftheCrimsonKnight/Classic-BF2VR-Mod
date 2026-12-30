@@ -8833,7 +8833,7 @@ void init_session(ID3D11Device& device) noexcept
 
 bool available() noexcept
 {
-   return state.instance != nullptr;
+   return state.instance != XR_NULL_HANDLE;
 }
 
 void set_game_screen_size(const glm::uvec2 size) noexcept
