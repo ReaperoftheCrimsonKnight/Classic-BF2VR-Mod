@@ -31,6 +31,8 @@ jobs:
           git -C C:\vcpkg checkout 501e463505cdd76b425e145208dc815d99443c69
           C:\vcpkg\bootstrap-vcpkg.bat -disableMetrics
           if (-not (Test-Path C:\vcpkg\vcpkg.exe)) { throw 'vcpkg bootstrap failed.' }
+          # MSBuild only installs the manifest after vcpkg is integrated.
+          C:\vcpkg\vcpkg.exe integrate install
 
       - name: Cache vcpkg packages
         uses: actions/cache@v4
@@ -49,6 +51,10 @@ jobs:
           VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\vcpkg-bincache,readwrite
         run: |
           New-Item -ItemType Directory -Force -Path "${{ github.workspace }}\vcpkg-bincache" | Out-Null
+          $env:VCPKG_ROOT = 'C:\vcpkg'
+          # Install Win32 static deps first so a missing MSBuild hook still has headers.
+          C:\vcpkg\vcpkg.exe install --triplet x86-windows-static
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg install failed.' }
           .\scripts\build.ps1 -VcpkgRoot C:\vcpkg
           if (-not (Test-Path bin\Release\d3d9.dll)) { throw 'bin\Release\d3d9.dll was not produced.' }
           Get-Item bin\Release\d3d9.dll | Format-List Name, Length, LastWriteTime
