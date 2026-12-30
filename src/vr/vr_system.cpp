@@ -101,6 +101,24 @@ constexpr std::uint32_t throw_hold_frames = 8; // the camera stays on the throw 
 // melee::hurry_grenade_throw), at most this long: the longest wind-up the game has.
 constexpr float throw_max_hold_seconds = 0.9f;
 
+// Weapon-switch gestures: the free hand's grip in a head-relative zone. Hip is beside
+// and below the head; the shoulder is beside, a little above, and behind.
+constexpr float switch_hip_drop = 0.62f;     // metres below the head
+constexpr float switch_hip_side = 0.18f;     // metres to the free-hand side
+constexpr float switch_hip_back = 0.06f;
+constexpr float switch_shoulder_side = 0.16f;
+constexpr float switch_shoulder_up = 0.06f;
+constexpr float switch_shoulder_back = 0.18f;
+constexpr float switch_haptic_amplitude = 0.45f;
+constexpr float switch_haptic_seconds = 0.05f;
+
+// Reload gesture: grab near the gun, then pull this much of the threshold before the
+// two-hand hold is allowed to start (a still grab is two-hand, a pull is reload).
+constexpr float reload_pull_arm = 0.35f; // fraction of the pull threshold
+constexpr float reload_haptic_amplitude = 0.5f;
+constexpr float reload_haptic_seconds = 0.05f;
+constexpr float reload_gesture_cooldown = 0.40f;
+
 // Hand swap: the hands' grip poses this close are together (apart again past the second
 // distance), and buzz lightly while they are.
 constexpr float hands_together_distance = 0.13f; // metres
@@ -1336,6 +1354,18 @@ struct State {
    float hands_together_buzz_due = 0.0f;
    bool swap_grip_down = false;
    float swap_press_age = 1e9f;
+
+   // Weapon-switch and reload gestures (free hand).
+   bool switch_grip_down = false;
+   float switch_cooldown = 0.0f;
+   bool reload_gesture_grip = false;
+   bool reload_gesture_armed = false;
+   bool reload_gesture_pulled = false;
+   glm::vec3 reload_gesture_hand{};
+   glm::vec3 reload_gesture_gun{};
+   float reload_gesture_cooldown = 0.0f;
+   bool reload_suppress_two_hand = false;
+   bool pause_bind_down = false;
 
    // Saber rotation (update_saber_rotation), per hand (0 the weapon's, right; 1 the left,
    // dual sabers): the saber's rotation relative to its hand's grip pose, and while that
@@ -6569,6 +6599,153 @@ private:
    bool swapped;
 };
 
+auto head_relative(const glm::vec3 position) noexcept -> glm::vec3
+{
+   const glm::vec3 head = to_vec3(state.views[0].pose.position);
+
+   return rotate(conjugate(state.views[0].pose.orientation), position - head);
+}
+
+auto free_hand_position(bool& valid) noexcept -> glm::vec3
+{
+   if (state.left_grip_valid) {
+      valid = true;
+      return to_vec3(state.left_grip_pose.position);
+   }
+
+   valid = state.left_aim_valid;
+   return to_vec3(state.left_aim_pose.position);
+}
+
+auto weapon_hand_position(bool& valid) noexcept -> glm::vec3
+{
+   if (state.grip_valid) {
+      valid = true;
+      return to_vec3(state.grip_pose.position);
+   }
+
+   valid = state.aim_valid;
+   return to_vec3(state.aim_pose.position);
+}
+
+// Free-hand grip at the hip / over the shoulder cycles weapons. The gun hand's grip
+// stays the scope; two-hand, hand swap and a grab near the gun are left alone.
+void update_weapon_switch_gesture(const bool on_foot, const bool off_grip,
+                                  const float dt) noexcept
+{
+   const Settings& s = settings();
+   const bool pressed = off_grip && !state.switch_grip_down;
+
+   state.switch_grip_down = off_grip;
+   state.switch_cooldown = std::max(state.switch_cooldown - dt, 0.0f);
+
+   if (!pressed || !s.gesture_weapon_switch || !on_foot || state.panel_open ||
+       state.two_handed || state.hands_together || state.grenade_held ||
+       state.switch_cooldown > 0.0f || !state.views_valid) {
+      return;
+   }
+
+   bool hand_valid = false;
+   bool gun_valid = false;
+   const glm::vec3 hand = free_hand_position(hand_valid);
+   const glm::vec3 gun = weapon_hand_position(gun_valid);
+
+   if (!hand_valid) return;
+
+   if (gun_valid && glm::distance(hand, gun) < hands_near_distance) return;
+
+   const glm::vec3 rel = head_relative(hand);
+   const float side = state.hands_swapped ? 1.0f : -1.0f;
+   const glm::vec3 hip{side * switch_hip_side, -switch_hip_drop, switch_hip_back};
+   const glm::vec3 shoulder{side * switch_shoulder_side, switch_shoulder_up,
+                            switch_shoulder_back};
+   const float hip_distance = glm::distance(rel, hip);
+   const float shoulder_distance = glm::distance(rel, shoulder);
+   const bool in_hip = hip_distance <= s.gesture_hip_radius;
+   const bool in_shoulder = shoulder_distance <= s.gesture_shoulder_radius;
+
+   if (!in_hip && !in_shoulder) return;
+
+   const bool secondary = in_hip && (!in_shoulder || hip_distance <= shoulder_distance);
+
+   tap(secondary ? control_next_secondary : control_next_primary);
+   haptic_pulse(0, switch_haptic_amplitude, switch_haptic_seconds);
+   state.switch_cooldown = s.gesture_switch_cooldown;
+
+   log_fmt(Log_level::info, "VR: weapon switch gesture, next {}.",
+           secondary ? "secondary" : "primary");
+}
+
+// Free hand grabs near the gun and pulls down or back: reload. A still grab stays the
+// two-hand hold; shake-to-cool and weapon bash use the gun hand.
+void update_reload_gesture(const bool on_foot, const bool melee_in_hand, const bool off_grip,
+                           const float dt) noexcept
+{
+   const Settings& s = settings();
+
+   state.reload_gesture_cooldown = std::max(state.reload_gesture_cooldown - dt, 0.0f);
+
+   if (!s.gesture_reload || !on_foot || melee_in_hand || state.panel_open ||
+       state.hands_together || state.grenade_held) {
+      state.reload_gesture_grip = off_grip;
+      state.reload_gesture_armed = false;
+      state.reload_gesture_pulled = false;
+      state.reload_suppress_two_hand = false;
+
+      return;
+   }
+
+   bool hand_valid = false;
+   bool gun_valid = false;
+   const glm::vec3 hand = free_hand_position(hand_valid);
+   const glm::vec3 gun = weapon_hand_position(gun_valid);
+
+   if (!off_grip) {
+      state.reload_gesture_grip = false;
+      state.reload_gesture_armed = false;
+      state.reload_gesture_pulled = false;
+      state.reload_suppress_two_hand = false;
+
+      return;
+   }
+
+   if (!state.reload_gesture_grip) {
+      state.reload_gesture_grip = true;
+      state.reload_gesture_armed =
+         hand_valid && gun_valid && glm::distance(hand, gun) <= s.gesture_reload_near;
+      state.reload_gesture_pulled = false;
+      state.reload_gesture_hand = hand;
+      state.reload_gesture_gun = gun;
+      state.reload_suppress_two_hand = false;
+
+      return;
+   }
+
+   if (!state.reload_gesture_armed || state.reload_gesture_pulled || !hand_valid ||
+       !gun_valid || !state.aim_valid) {
+      return;
+   }
+
+   const glm::vec3 moved = (hand - gun) - (state.reload_gesture_hand - state.reload_gesture_gun);
+   const glm::vec3 down = -rotate(state.aim_pose.orientation, {0.0f, 1.0f, 0.0f});
+   const glm::vec3 back = rotate(state.aim_pose.orientation, {0.0f, 0.0f, 1.0f});
+   const float pull = std::max(glm::dot(moved, down), glm::dot(moved, back));
+
+   if (pull > s.gesture_reload_distance * reload_pull_arm) {
+      state.reload_suppress_two_hand = true;
+   }
+
+   if (pull < s.gesture_reload_distance || state.reload_gesture_cooldown > 0.0f) return;
+
+   state.reload_gesture_pulled = true;
+   state.reload_suppress_two_hand = true;
+   state.reload_gesture_cooldown = reload_gesture_cooldown;
+   tap(control_reload);
+   haptic_pulse(0, reload_haptic_amplitude, reload_haptic_seconds);
+
+   log_fmt(Log_level::info, "VR: reload gesture ({:.2f} m pull).", pull);
+}
+
 void update_input() noexcept
 {
    held_input = {};
@@ -6742,6 +6919,7 @@ void update_input() noexcept
    state.panel_click = state.panel_hit && fire_down;
    fire_pressed = fire_down && !state.panel_hit &&
                   (state.menu_frame || (!melee_in_hand && !state.fire_held_from_menu));
+   // On foot, fire is recomputed from the mapped input once the sticks are read.
 
    update_hand_swap(gameplay && !vehicle, melee_in_hand, down(state.block_action),
                     down(state.two_hand_action), dt);
@@ -6773,6 +6951,82 @@ void update_input() noexcept
    state.move_amount = glm::length(move) > stick_key_threshold ? 1.0f : 0.0f;
    state.stick_moving = !vehicle && glm::length(move) > stick_key_threshold;
 
+   const glm::vec2 turn_now = gameplay ? stick(state.turn_action) : glm::vec2{};
+   const bool y_held = down(state.pause_action);
+   const bool y_owns_panel =
+      y_held && gameplay && state.panel_held >= long_press_seconds;
+
+   const auto stick_axis = [](const glm::vec2 value, const bool vertical,
+                              const float sign) {
+      if (vertical) {
+         return std::abs(value.y) > std::abs(value.x) && value.y * sign > snap_turn_trigger;
+      }
+
+      return std::abs(value.x) >= std::abs(value.y) && value.x * sign > snap_turn_trigger;
+   };
+
+   const auto mapped_down = [&](const int input) {
+      switch (static_cast<Vr_input>(input)) {
+      case Vr_input::none:
+         return false;
+      case Vr_input::a:
+         return down(state.reload_action);
+      case Vr_input::b:
+         return down(state.jump_action);
+      case Vr_input::x:
+         return down(state.class_menu_action);
+      case Vr_input::y:
+         return y_held && !y_owns_panel;
+      case Vr_input::weapon_trigger:
+         return fire_down;
+      case Vr_input::off_trigger:
+         return secondary_down;
+      case Vr_input::weapon_grip:
+         return down(state.block_action);
+      case Vr_input::off_grip:
+         return down(state.two_hand_action);
+      case Vr_input::move_stick_click:
+         return down(state.sprint_action);
+      case Vr_input::turn_stick_click:
+         return down(state.crouch_action);
+      case Vr_input::menu:
+         return down(state.squad_action);
+      case Vr_input::turn_stick_up:
+         return !state.scope_shown && stick_axis(turn_now, true, 1.0f);
+      case Vr_input::turn_stick_down:
+         return !state.scope_shown && stick_axis(turn_now, true, -1.0f);
+      case Vr_input::turn_stick_left:
+         return stick_axis(turn_now, false, -1.0f);
+      case Vr_input::turn_stick_right:
+         return stick_axis(turn_now, false, 1.0f);
+      case Vr_input::move_stick_up:
+         return stick_axis(move, true, 1.0f);
+      case Vr_input::move_stick_down:
+         return stick_axis(move, true, -1.0f);
+      case Vr_input::move_stick_left:
+         return stick_axis(move, false, -1.0f);
+      case Vr_input::move_stick_right:
+         return stick_axis(move, false, 1.0f);
+      case Vr_input::count:
+         break;
+      }
+
+      return false;
+   };
+
+   const auto bound_down = [&](const Vr_bind bind) {
+      return mapped_down(binding_of(s, bind));
+   };
+
+   if (!vehicle) {
+      const bool mapped_fire = bound_down(Vr_bind::fire);
+      const bool fire_from_weapon_trigger =
+         s.bind_fire == static_cast<int>(Vr_input::weapon_trigger);
+
+      fire_pressed = mapped_fire && !(fire_from_weapon_trigger && state.panel_hit) &&
+                     (state.menu_frame || (!melee_in_hand && !state.fire_held_from_menu));
+   }
+
    // Galactic conquest: the left stick presses W / A / S / D themselves (the galaxy
    // map's keys), in eight directions as above.
    // (The galaxy map may have no screen name: no screen and no entity is taken as it.)
@@ -6795,7 +7049,8 @@ void update_input() noexcept
 
    // Vive wands, WMR: the left pad (Vive: touched, movement) clicked up sprints, down /
    // sideways change the secondary / primary weapon, in the middle the squad command.
-   bool sprint_click = gameplay && down(state.sprint_action);
+   bool sprint_click =
+      gameplay && (vehicle ? down(state.sprint_action) : bound_down(Vr_bind::sprint));
 
    if (bound(state.left_pad_click_action)) {
       const glm::vec2 pad =
@@ -6840,25 +7095,38 @@ void update_input() noexcept
    // trick: the vehicle sets' crouch record), with the vehicle layer the view (first /
    // third person); jump (a starfighter lands / takes off), with the vehicle layer roll
    // (a starfighter's Immelmann); squad command, lock target.
-   const bool crouch_button = gameplay && down(state.crouch_action);
+   // Vehicles keep the classic physical buttons: the turn stick steers there.
+   const bool crouch_button =
+      gameplay && (vehicle ? down(state.crouch_action) : bound_down(Vr_bind::crouch));
    const bool droideka = melee::player_on_droideka();
 
    if (crouch_button) hold(vehicle_layer ? control_view : control_crouch);
 
    update_body_crouch(dt, gameplay && !vehicle, move, crouch_button);
 
-   if (gameplay && down(state.jump_action)) hold(vehicle_layer ? control_roll : control_jump);
-   if (gameplay && down(state.squad_action)) hold(control_squad);
-   if (gameplay && down(state.lock_action)) hold(control_lock);
+   if (gameplay && (vehicle ? down(state.jump_action) : bound_down(Vr_bind::jump))) {
+      hold(vehicle_layer ? control_roll : control_jump);
+   }
+   if (gameplay && (vehicle ? down(state.squad_action) : bound_down(Vr_bind::squad))) {
+      hold(control_squad);
+   }
+   if (gameplay && (down(state.lock_action) || (!vehicle && bound_down(Vr_bind::lock)))) {
+      hold(control_lock);
+   }
 
-   // A reloads (a melee weapon has nothing to reload: its blade is always lit). Without a
-   // lock target button (Touch), a short press reloads and a long one locks the target.
-   const bool lock_bound = bound(state.lock_action);
+   // Reload (a melee weapon has nothing to reload: its blade is always lit). Without a
+   // dedicated lock input, a short press reloads and a long one locks the target.
+   const bool lock_bound =
+      bound(state.lock_action) || (!vehicle && s.bind_lock != static_cast<int>(Vr_input::none));
+   const bool reload_button =
+      vehicle ? down(state.reload_action) : bound_down(Vr_bind::reload);
+   const bool reload_is_stick =
+      !vehicle && s.bind_reload >= static_cast<int>(Vr_input::turn_stick_up);
 
    update_quick_reload(dt);
    update_shake_cooling(dt, gameplay && !melee_in_hand && !vehicle && !state.menu_frame);
 
-   if (gameplay && !melee_in_hand && (down(state.reload_action) || right_pad_middle)) {
+   if (gameplay && !melee_in_hand && (reload_button || right_pad_middle)) {
       if (state.reload_held < 0.0f) {
          state.reload_held = 0.0f;
          state.lock_sent = false;
@@ -6868,7 +7136,7 @@ void update_input() noexcept
          state.reload_held += dt;
       }
 
-      if (lock_bound) {
+      if (lock_bound || reload_is_stick) {
          if (!state.reload_press_taken) hold(control_reload);
       }
       else if (!state.lock_sent && state.reload_held >= long_press_seconds) {
@@ -6877,7 +7145,7 @@ void update_input() noexcept
       }
    }
    else {
-      if (state.reload_held >= 0.0f && !lock_bound && !state.lock_sent &&
+      if (state.reload_held >= 0.0f && !lock_bound && !reload_is_stick && !state.lock_sent &&
           !state.reload_press_taken) {
          tap(control_reload);
       }
@@ -6885,12 +7153,16 @@ void update_input() noexcept
       state.reload_held = -1.0f;
    }
 
-   // X: use, enter a vehicle, change class at a command post; Enter in menus.
-   if (down(state.class_menu_action)) hold(gameplay ? control_use : control_menu_accept);
+   // Use, enter a vehicle, change class at a command post; Enter in menus.
+   if (vehicle ? down(state.class_menu_action) : bound_down(Vr_bind::use)) {
+      hold(gameplay ? control_use : control_menu_accept);
+   }
 
-   // Y: pause (Esc); held in a match, the VR panel. Pressed with the vehicle layer: the
-   // map, while held.
-   const bool pause_button = down(state.pause_action);
+   // Pause (Esc); Y held in a match opens the VR panel. Pressed with the vehicle
+   // layer: the map, while held. On foot the mapped pause input pauses; Y still
+   // opens the panel on a long press.
+   const bool pause_button = vehicle ? down(state.pause_action) : y_held;
+   const bool mapped_pause = !vehicle && bound_down(Vr_bind::pause);
 
    if (!pause_button) state.map_press = false;
    else if (state.panel_held < 0.0f && vehicle_layer) state.map_press = true;
@@ -6916,14 +7188,28 @@ void update_input() noexcept
       }
    }
    else {
-      if (state.panel_held >= 0.0f && gameplay && !state.panel_toggled) tap(control_pause);
+      if (state.panel_held >= 0.0f && gameplay && !state.panel_toggled &&
+          (vehicle || s.bind_pause == static_cast<int>(Vr_input::y))) {
+         tap(control_pause);
+      }
 
       state.panel_held = -1.0f;
    }
 
+   if (s.bind_pause != static_cast<int>(Vr_input::y)) {
+      if (!gameplay && mapped_pause) hold(control_pause);
+      else if (gameplay && mapped_pause && !state.pause_bind_down) tap(control_pause);
+
+      state.pause_bind_down = mapped_pause;
+   }
+   else {
+      state.pause_bind_down = false;
+   }
+
    // With a melee weapon both grips held block (with the blade raised, vr_melee.cpp);
-   // with a gun the right grip holds the scope up.
+   // with a gun the mapped zoom input holds the scope up (the weapon grip by default).
    const bool right_grip = down(state.block_action);
+   const bool scope_held = vehicle ? right_grip : bound_down(Vr_bind::zoom);
 
    state.saber_block_grips =
       gameplay && melee_in_hand && right_grip && down(state.two_hand_action);
@@ -7036,11 +7322,9 @@ void update_input() noexcept
             if (mode >= 0 && mode <= 2) set_scope_zoom_mode(mode);
          }
       }
-      else if (upright && right_stick.y > snap_turn_trigger) {
-         hold(control_next_primary);
-      }
-      else if (upright && right_stick.y < -snap_turn_trigger) {
-         hold(control_next_secondary);
+      else {
+         if (bound_down(Vr_bind::next_primary)) hold(control_next_primary);
+         if (bound_down(Vr_bind::next_secondary)) hold(control_next_secondary);
       }
 
       if (std::abs(right_stick.y) < snap_turn_release) state.scope_zoom_latched = false;
@@ -7087,7 +7371,14 @@ void update_input() noexcept
    // camera to turn to it.
    const bool left_trigger =
       gameplay && down(state.secondary_fire_action) && !state.secondary_held_from_menu;
-   bool ability = left_trigger;
+   const bool mapped_secondary =
+      gameplay && (vehicle ? left_trigger
+                           : bound_down(Vr_bind::secondary_fire) &&
+                                !state.secondary_held_from_menu);
+   bool ability = vehicle ? left_trigger : mapped_secondary;
+
+   // Grenade throw stays on the off-hand trigger even if secondary fire is remapped.
+   if (!vehicle && grenade) ability = left_trigger;
 
    if (melee_in_hand) {
       const bool right_trigger =
@@ -7149,8 +7440,11 @@ void update_input() noexcept
    const std::optional<glm::mat3> frame =
       state.aim_valid && state.left_aim_valid ? two_hand_frame(right_hand) : std::nullopt;
 
-   const bool two_handed =
-      gameplay && !vehicle && !melee_in_hand && frame && down(state.two_hand_action);
+   update_reload_gesture(gameplay && !vehicle, melee_in_hand, down(state.two_hand_action),
+                         dt);
+
+   const bool two_handed = gameplay && !vehicle && !melee_in_hand && frame &&
+                           down(state.two_hand_action) && !state.reload_suppress_two_hand;
 
    if (two_handed) state.weapon_rotation = *frame;
 
@@ -7160,7 +7454,7 @@ void update_input() noexcept
 
    // The scope button clicked twice quickly: the next of the three zooms (a single click
    // keeps the zoom).
-   const bool scope_button = gameplay && !vehicle && right_grip && !melee_in_hand;
+   const bool scope_button = gameplay && !vehicle && scope_held && !melee_in_hand;
 
    state.scope_press_age += dt;
 
@@ -7179,7 +7473,9 @@ void update_input() noexcept
    update_scope(gameplay && !vehicle && !melee_in_hand && !melee::player_in_turret() &&
                    state.aim_valid &&
                    state.views_valid && !state.panel_open,
-                right_grip && !melee_in_hand);
+                scope_held && !melee_in_hand);
+
+   update_weapon_switch_gesture(gameplay && !vehicle, down(state.two_hand_action), dt);
 
    press_controls(controls);
 }
