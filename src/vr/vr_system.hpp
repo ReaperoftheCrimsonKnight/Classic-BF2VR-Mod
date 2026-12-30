@@ -35,6 +35,13 @@ struct View_rect {
    float height;
 };
 
+// True while the frame is a menu / loading / death screen shown on the virtual screen.
+bool menu_showing() noexcept;
+
+// The mono rectangle, in a stereo target, that holds the game's menu frame at the
+// window's aspect. The virtual screen shows exactly this rectangle.
+auto menu_view_rect(const glm::uvec2 target_size) noexcept -> View_rect;
+
 auto view_rect(const int view, const glm::uvec2 target_size) noexcept -> View_rect;
 
 // The part of a stereo target the two eyes take (left eye left, right eye right).

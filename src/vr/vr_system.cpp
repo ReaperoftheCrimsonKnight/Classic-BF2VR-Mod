@@ -40,9 +40,7 @@ namespace sp::vr {
 
 namespace {
 
-// Distance and width of the virtual screen (menus, loading), in metres.
-constexpr float screen_distance = 2.0f;
-constexpr float screen_width = 2.4f;
+// Defaults for the virtual screen live in Settings (screen_width, screen_distance).
 
 // Fraction of the runtime's recommended per-eye resolution to render at (settings).
 constexpr float min_render_scale = 0.4f;
@@ -1013,6 +1011,7 @@ struct State {
    bool cursor_checked = false;
    std::int32_t* cursor_position = nullptr;      // x, y
    const std::int32_t* cursor_limits = nullptr; // max x, max y
+   bool cursor_limits_logged = false;
 
    // The gameplay camera whose field of view was last widened, and the game's own then
    // (put back when the menu screen comes up: the death camera keeps the camera).
@@ -5221,7 +5220,7 @@ void place_screen() noexcept
 
    const auto [head, forward] = head_tracking();
    const glm::vec3 right = glm::cross(forward, glm::vec3{0.0f, 1.0f, 0.0f});
-   const glm::vec3 center = head + forward * screen_distance;
+   const glm::vec3 center = head + forward * settings().screen_distance;
 
    state.screen_pose = {yaw_rotation(forward), {center.x, center.y, center.z}};
    state.screen_place_pending = false;
@@ -5229,7 +5228,8 @@ void place_screen() noexcept
    state.panel_size_m = 0.9f;
 
    const glm::vec3 panel_center =
-      head + forward * 1.3f + right * (screen_width * 0.5f + 0.1f + panel_size().x * 0.5f);
+      head + forward * 1.3f +
+      right * (settings().screen_width * 0.5f + 0.1f + panel_size().x * 0.5f);
    const glm::vec3 to_panel = horizontal(panel_center - head);
 
    state.panel_pose = {yaw_rotation(to_panel != glm::vec3{} ? to_panel : forward),
@@ -5321,8 +5321,9 @@ void update_menu_pointer() noexcept
 
       if (state.screen_shown && !state.panel_hit && !state.vehicle_controls &&
           state.screen_size.x > 0.0f) {
-         if (const auto uv = ray_on_quad(state.screen_pose, state.screen_size, origin, direction)) {
-            state.pointer_uv = glm::clamp(*uv, 0.0f, 1.0f);
+         if (const auto uv = ray_on_quad(state.screen_pose, state.screen_size, origin, direction);
+             uv && uv->x >= 0.0f && uv->x <= 1.0f && uv->y >= 0.0f && uv->y <= 1.0f) {
+            state.pointer_uv = *uv;
             state.pointer_valid = true;
          }
       }
@@ -5340,10 +5341,26 @@ void update_menu_pointer() noexcept
    }
 
    if (game_cursor_ready()) {
-      state.cursor_position[0] = static_cast<std::int32_t>(
-         state.pointer_uv.x * static_cast<float>(state.cursor_limits[0]) + 0.5f);
-      state.cursor_position[1] = static_cast<std::int32_t>(
-         state.pointer_uv.y * static_cast<float>(state.cursor_limits[1]) + 0.5f);
+      // The game hit-tests in its own screen pixels. Those limits are the window /
+      // UI size, not the stereo back buffer. UV is across the menu image we show.
+      float limit_x = static_cast<float>(state.cursor_limits[0]);
+      float limit_y = static_cast<float>(state.cursor_limits[1]);
+
+      if (limit_x < 1.0f || limit_y < 1.0f) {
+         limit_x = static_cast<float>(state.window_size.x);
+         limit_y = static_cast<float>(state.window_size.y);
+      }
+
+      if (!std::exchange(state.cursor_limits_logged, true)) {
+         log_fmt(Log_level::info,
+                 "VR: menu cursor limits {}x{}, window {}x{}.", state.cursor_limits[0],
+                 state.cursor_limits[1], state.window_size.x, state.window_size.y);
+      }
+
+      state.cursor_position[0] =
+         static_cast<std::int32_t>(state.pointer_uv.x * limit_x + 0.5f);
+      state.cursor_position[1] =
+         static_cast<std::int32_t>(state.pointer_uv.y * limit_y + 0.5f);
 
       return;
    }
@@ -7880,6 +7897,55 @@ void count_frame() noexcept
    state.perf_window_frames = 0;
 }
 
+// A small bright dot on the menu image, at the point the game cursor is written.
+void draw_menu_pointer(ID3D11DeviceContext& dc, ID3D11Texture2D& frame,
+                       const glm::uvec2 size, const bool side_by_side) noexcept
+{
+   if (!state.device) return;
+
+   const View_rect rect =
+      side_by_side ? menu_view_rect(size)
+                   : View_rect{0.0f, 0.0f, static_cast<float>(size.x),
+                               static_cast<float>(size.y)};
+   const float px = rect.x + state.pointer_uv.x * rect.width;
+   const float py = rect.y + state.pointer_uv.y * rect.height;
+   const float radius = std::max(4.0f, rect.height * 0.008f);
+
+   ID3D11DeviceContext1* dc1 = nullptr;
+
+   if (FAILED(dc.QueryInterface(__uuidof(ID3D11DeviceContext1),
+                                reinterpret_cast<void**>(&dc1))) ||
+       !dc1) {
+      return;
+   }
+
+   ID3D11RenderTargetView* rtv = nullptr;
+
+   if (FAILED(state.device->CreateRenderTargetView(&frame, nullptr, &rtv)) || !rtv) {
+      dc1->Release();
+      return;
+   }
+
+   const auto fill = [&](const D3D11_RECT& box, const float color[4]) {
+      dc1->ClearView(rtv, color, &box, 1);
+   };
+
+   const auto box = [&](const float r) {
+      return D3D11_RECT{std::clamp(static_cast<LONG>(px - r), 0L, static_cast<LONG>(size.x)),
+                        std::clamp(static_cast<LONG>(py - r), 0L, static_cast<LONG>(size.y)),
+                        std::clamp(static_cast<LONG>(px + r), 0L, static_cast<LONG>(size.x)),
+                        std::clamp(static_cast<LONG>(py + r), 0L, static_cast<LONG>(size.y))};
+   };
+   const float dark[4]{0.05f, 0.05f, 0.05f, 1.0f};
+   const float bright[4]{1.0f, 0.85f, 0.15f, 1.0f};
+
+   fill(box(radius), dark);
+   fill(box(radius * 0.45f), bright);
+
+   rtv->Release();
+   dc1->Release();
+}
+
 void end_frame(ID3D11DeviceContext& dc, ID3D11Texture2D& frame, const bool side_by_side) noexcept
 {
    count_frame();
@@ -7901,6 +7967,13 @@ void end_frame(ID3D11DeviceContext& dc, ID3D11Texture2D& frame, const bool side_
 
    if (state.frame_state.shouldRender && state.local_space &&
        ensure_swapchain(desc.Width, desc.Height)) {
+      const bool menu_screen =
+         !(side_by_side && state.views_valid && state.camera_seen_this_frame);
+
+      if (menu_screen && state.pointer_valid) {
+         draw_menu_pointer(dc, frame, {desc.Width, desc.Height}, side_by_side);
+      }
+
       copy_to_swapchain(dc, frame);
 
       const glm::uvec2 size{desc.Width, desc.Height};
@@ -7944,21 +8017,24 @@ void end_frame(ID3D11DeviceContext& dc, ID3D11Texture2D& frame, const bool side_
          // Brought up in front of the head (death, menus, loading) and left there.
          if (!state.screen_shown || state.screen_place_pending) place_screen();
 
-         const int32_t width = side_by_side ? half_width : static_cast<int32_t>(desc.Width);
-
-         // A side-by-side half holds the whole game frame squeezed: keep the window's
-         // aspect.
-         const float aspect = state.window_size.x > 0
-                                 ? static_cast<float>(state.window_size.y) /
-                                      static_cast<float>(state.window_size.x)
-                                 : static_cast<float>(height) / static_cast<float>(width);
+         // The menu is drawn once into a mono rectangle at the window's aspect. Show
+         // exactly that rectangle, at the same aspect, so the frame is neither cropped
+         // nor stretched.
+         const View_rect rect =
+            side_by_side ? menu_view_rect(size)
+                         : View_rect{0.0f, 0.0f, static_cast<float>(desc.Width),
+                                     static_cast<float>(desc.Height)};
+         const float aspect = rect.width > 0.0f ? rect.height / rect.width : 0.5625f;
+         const float width_m = settings().screen_width;
 
          screen.space = state.local_space;
          screen.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
          screen.subImage.swapchain = state.swapchain;
-         screen.subImage.imageRect = {{0, 0}, {width, height}};
+         screen.subImage.imageRect = {{static_cast<int32_t>(rect.x), static_cast<int32_t>(rect.y)},
+                                      {static_cast<int32_t>(rect.width),
+                                       static_cast<int32_t>(rect.height)}};
          screen.pose = state.screen_pose;
-         screen.size = {screen_width, screen_width * aspect};
+         screen.size = {width_m, width_m * aspect};
          layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&screen);
          screen_shown = true;
          state.stat_quad_layers += 1;
@@ -9984,6 +10060,31 @@ int view_count() noexcept
    return state.scope_shown && state.scope_column > 0 && stereo_frame() && !state.menu_frame
              ? 3
              : 2;
+}
+
+bool menu_showing() noexcept
+{
+   return state.menu_frame;
+}
+
+auto menu_view_rect(const glm::uvec2 target_size) noexcept -> View_rect
+{
+   const float target_w = static_cast<float>(std::max(target_size.x, 1u));
+   const float target_h = static_cast<float>(std::max(target_size.y, 1u));
+   const float aspect = state.window_size.x > 0 && state.window_size.y > 0
+                           ? static_cast<float>(state.window_size.x) /
+                                static_cast<float>(state.window_size.y)
+                           : 16.0f / 9.0f;
+
+   float width = target_h * aspect;
+   float height = target_h;
+
+   if (width > target_w) {
+      width = target_w;
+      height = target_w / aspect;
+   }
+
+   return {(target_w - width) * 0.5f, (target_h - height) * 0.5f, width, height};
 }
 
 auto eyes_size(const glm::uvec2 target_size) noexcept -> glm::uvec2

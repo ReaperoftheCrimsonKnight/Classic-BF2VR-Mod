@@ -90,6 +90,8 @@ auto entries() noexcept -> std::vector<Entry>
            Entry{"head_hud_visor_opacity", &s.head_hud_visor_opacity},
            Entry{"head_hud_visor_tint", &s.head_hud_visor_tint},
            Entry{"head_hud_visor_frame", nullptr, &s.head_hud_visor_frame},
+           Entry{"screen_width", &s.screen_width},
+           Entry{"screen_distance", &s.screen_distance},
            Entry{"show_left_arm", nullptr, &s.show_left_arm},
            Entry{"show_right_arm", nullptr, &s.show_right_arm},
            Entry{"hand_smoothing", &s.hand_smoothing},
@@ -179,7 +181,9 @@ void clamp_settings() noexcept
    s.scope_zoom = s.scope_zooms[s.scope_zoom_mode];
    s.scope_size = std::clamp(s.scope_size, 0.05f, 0.25f);
    s.scope_height = std::clamp(s.scope_height, -0.05f, 0.3f);
-   s.hud_size = std::clamp(s.hud_size, 0.4f, 1.2f);
+   s.hud_size = std::clamp(s.hud_size, 0.4f, 2.0f);
+   s.screen_width = std::clamp(s.screen_width, 1.2f, 5.0f);
+   s.screen_distance = std::clamp(s.screen_distance, 0.8f, 3.5f);
    s.head_hud_visor_wrap = std::clamp(s.head_hud_visor_wrap, 25.0f, 110.0f);
    s.head_hud_visor_distance = std::clamp(s.head_hud_visor_distance, 0.70f, 1.40f);
    s.head_hud_visor_opacity = std::clamp(s.head_hud_visor_opacity, 0.40f, 1.00f);
@@ -1033,7 +1037,7 @@ auto draw_panel(ID3D11Device& device, ID3D11DeviceContext& dc, ID3D11RenderTarge
          changed |= ImGui::Checkbox("Draw HUD on the head", &s.head_hud);
 
          if (s.head_hud) {
-            changed |= slider("HUD size", s.hud_size, 0.4f, 1.2f, "%.2f");
+            changed |= slider("HUD size", s.hud_size, 0.4f, 2.0f, "%.2f");
             changed |= ImGui::Checkbox("Helmet visor (curved head HUD)", &s.head_hud_visor);
 
             if (s.head_hud_visor) {
@@ -1051,6 +1055,12 @@ auto draw_panel(ID3D11Device& device, ID3D11DeviceContext& dc, ID3D11RenderTarge
                changed |= ImGui::Checkbox("Visor edge frame", &s.head_hud_visor_frame);
             }
          }
+
+         changed |= slider("Menu screen width", s.screen_width, 1.2f, 5.0f, "%.2f m");
+         changed |= slider("Menu screen distance", s.screen_distance, 0.8f, 3.5f, "%.2f m");
+         ImGui::TextWrapped("Menus sit on a virtual screen. Larger and closer makes the "
+                            "text easier to read. In a match, HUD size also scales "
+                            "objective and message text on the head HUD.");
       }
 
       if (ImGui::CollapsingHeader("Turret")) {

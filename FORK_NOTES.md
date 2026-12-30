@@ -130,7 +130,18 @@ Defaults are chosen for comfort: the visor centre stays near the old 1 m head HU
 | `head_hud_visor_tint` | 0.16 | Dark visor glass (0–0.50) |
 | `head_hud_visor_frame` | 1 | Thin edge frame |
 
-`hud_size` still scales the visor. `head_hud` still turns the head HUD on or off.
+`hud_size` still scales the visor. `head_hud` still turns the head HUD on or off. The HUD size slider now goes up to 2.0, which also enlarges in-match objective and message text on the head HUD. Wrist message panels stay small; enlarging only those regions is possible later, but the head HUD scale is the practical control.
+
+## Menu screen
+
+Menus are drawn once into a rectangle with the game window's aspect, then shown on the virtual screen at that same aspect. The pointer maps across that image, and a yellow dot shows where a click will land.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `screen_width` | 3.0 | Virtual screen width, metres (1.2–5.0) |
+| `screen_distance` | 1.6 | Distance in front of the head, metres (0.8–3.5) |
+
+Larger and closer makes menu text easier to read. The old fixed screen was 2.4 m wide at 2.0 m.
 
 ## Install a test build
 

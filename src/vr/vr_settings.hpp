@@ -133,6 +133,10 @@ struct Settings {
    float hud_size = 0.9f;
    bool head_hud = false;
    bool wrist_hud = true;
+   // Virtual screen for menus: width and distance in metres. Bigger and closer makes
+   // the menu text easier to read.
+   float screen_width = 3.0f;
+   float screen_distance = 1.6f;
    // Head HUD on a cylindrical visor (this fork: on when the head HUD is used). Off
    // keeps the original flat panel. Distance stays far enough to avoid eye strain.
    bool head_hud_visor = true;

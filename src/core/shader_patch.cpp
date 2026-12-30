@@ -1771,6 +1771,32 @@ void Shader_patch::draw_for_each_eye(const UINT element_count,
    const bool side_by_side = rt.width == _render_width && rt.height == _render_height &&
                              !_override_viewport && vr::stereo_frame();
 
+   // Menus are shown on the virtual screen. Drawing them into each tall eye half, then
+   // showing that half on a window-aspect quad, stretched and cropped the frame.
+   if (side_by_side && vr::menu_showing()) {
+      const vr::View_rect rect = vr::menu_view_rect({rt.width, rt.height});
+      const D3D11_VIEWPORT viewport{.TopLeftX = rect.x,
+                                    .TopLeftY = rect.y,
+                                    .Width = rect.width,
+                                    .Height = rect.height,
+                                    .MinDepth = 0.0f,
+                                    .MaxDepth = 1.0f};
+
+      _device_context->RSSetViewports(1, &viewport);
+      issue_draw();
+
+      const D3D11_VIEWPORT full_viewport{.TopLeftX = 0.0f,
+                                         .TopLeftY = 0.0f,
+                                         .Width = static_cast<float>(rt.width),
+                                         .Height = static_cast<float>(rt.height),
+                                         .MinDepth = 0.0f,
+                                         .MaxDepth = 1.0f};
+
+      _device_context->RSSetViewports(1, &full_viewport);
+
+      return;
+   }
+
    // Full screen passes (their vertices are already in clip space) read whole-frame
    // textures with screen texcoords: the far scene (skyfog), bloom, blurs, the shadow
    // mask. Drawn once across the side-by-side target, each eye's half reads its own
