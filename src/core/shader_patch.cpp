@@ -1772,7 +1772,7 @@ void Shader_patch::draw_for_each_eye(const UINT element_count,
                              !_override_viewport && vr::stereo_frame();
 
    // Menus are shown on the virtual screen. Drawing them into each tall eye half, then
-   // showing that half on a window-aspect quad, stretched and cropped the frame.
+   // showing that half at the desktop aspect, stretched and cropped the frame.
    if (side_by_side && vr::menu_showing()) {
       const vr::View_rect rect = vr::menu_view_rect({rt.width, rt.height});
       const D3D11_VIEWPORT viewport{.TopLeftX = rect.x,

@@ -60,6 +60,8 @@ Device::Device(IDirect3D9& parent, IDXGIAdapter4& adapter, const HWND window,
      _perceived_width{width},
      _perceived_height{height}
 {
+   vr::set_game_screen_size({width, height});
+
    win32::make_borderless_window(_window);
 
    MONITORINFO info{sizeof(MONITORINFO)};
@@ -210,8 +212,18 @@ HRESULT Device::Reset(D3DPRESENT_PARAMETERS* params) noexcept
 
    core::Reset_flags reset_flags{.legacy_fullscreen = !params->Windowed};
 
-   _actual_width = params->BackBufferWidth;
-   _actual_height = params->BackBufferHeight;
+   {
+      MONITORINFO monitor_info{sizeof(MONITORINFO)};
+      GetMonitorInfoW(MonitorFromWindow(_window, MONITOR_DEFAULTTOPRIMARY), &monitor_info);
+      _monitor_width = monitor_info.rcMonitor.right - monitor_info.rcMonitor.left;
+      _monitor_height = monitor_info.rcMonitor.bottom - monitor_info.rcMonitor.top;
+   }
+
+   const UINT requested_width = params->BackBufferWidth;
+   const UINT requested_height = params->BackBufferHeight;
+
+   _actual_width = requested_width;
+   _actual_height = requested_height;
 
    if (user_config.display.override_resolution) {
       if (user_config.display.treat_800x600_as_interface &&
@@ -310,6 +322,51 @@ HRESULT Device::Reset(D3DPRESENT_PARAMETERS* params) noexcept
                                           _perceived_height, base_dpi);
    }
 
+   // Shader Patch's interface path sizes the window, and sometimes the frame, from the
+   // desktop. Battlefront's menus are 4:3, and the headset must not inherit an ultrawide
+   // monitor. Keep the VR frame on the game's own screen size.
+   if (vr::available()) {
+      const bool interface_screen = user_config.display.treat_800x600_as_interface &&
+                                    requested_width == 800 && requested_height == 600 &&
+                                    !params->Windowed;
+      const bool desktop_screen =
+         _actual_width == _monitor_width && _actual_height == _monitor_height;
+
+      if (interface_screen || desktop_screen) {
+         if (_monitor_width > _monitor_height) {
+            _actual_width = _monitor_height * 4 / 3;
+            _actual_height = _monitor_height;
+         }
+         else {
+            _actual_width = _monitor_width;
+            _actual_height = _monitor_width * 3 / 4;
+         }
+
+         window_width = _actual_width;
+         window_height = _actual_height;
+
+         // The 800x600 interface keeps the size the game asked for. A desktop-sized
+         // request is replaced, so the game lays the menu out in 4:3 as well.
+         if (!interface_screen) {
+            _perceived_width = _actual_width;
+            _perceived_height = _actual_height;
+            text_dpi = base_dpi;
+         }
+         else {
+            text_dpi = text_dpi_from_resolution(_actual_width, _actual_height,
+                                                _perceived_width, _perceived_height,
+                                                base_dpi);
+         }
+
+         reset_flags.legacy_fullscreen = false;
+
+         log_fmt(Log_level::info,
+                 "VR: desktop {}x{}, game requested {}x{}, menu frame {}x{} (UI {}x{}).",
+                 _monitor_width, _monitor_height, requested_width, requested_height,
+                 _actual_width, _actual_height, _perceived_width, _perceived_height);
+      }
+   }
+
    if (user_config.display.aspect_ratio_hack) {
       switch (user_config.display.aspect_ratio_hack_hud) {
       case Aspect_ratio_hud::centre_4_3:
@@ -365,6 +422,8 @@ HRESULT Device::Reset(D3DPRESENT_PARAMETERS* params) noexcept
    if (!reset_flags.legacy_fullscreen) {
       win32::position_window(_window, window_width, window_height);
    }
+
+   vr::set_game_screen_size({_perceived_width, _perceived_height});
 
    return S_OK;
 }

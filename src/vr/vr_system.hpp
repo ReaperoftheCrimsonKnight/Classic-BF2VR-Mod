@@ -23,6 +23,14 @@ auto init_instance() noexcept -> std::optional<LUID>;
 // column for the scope's view (see view_rect).
 auto stereo_render_size(const glm::uvec2 window_size) noexcept -> std::optional<glm::uvec2>;
 
+// True once the OpenXR instance exists. The headset session may not be running yet.
+bool available() noexcept;
+
+// The resolution the game lays its UI out in (Shader Patch's perceived back buffer).
+// Menus, the virtual screen and the cursor use this, not the desktop or window size.
+void set_game_screen_size(glm::uvec2 size) noexcept;
+auto game_screen_size() noexcept -> glm::uvec2;
+
 // Views drawn into the stereo target this frame: 2 (the eyes), or 3 while the scope's
 // view is drawn too (view 2, magnified along the gun).
 int view_count() noexcept;
@@ -39,7 +47,7 @@ struct View_rect {
 bool menu_showing() noexcept;
 
 // The mono rectangle, in a stereo target, that holds the game's menu frame at the
-// window's aspect. The virtual screen shows exactly this rectangle.
+// game's UI aspect. The virtual screen shows exactly this rectangle.
 auto menu_view_rect(const glm::uvec2 target_size) noexcept -> View_rect;
 
 auto view_rect(const int view, const glm::uvec2 target_size) noexcept -> View_rect;

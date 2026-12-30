@@ -1282,6 +1282,7 @@ struct State {
    bool screen_shown = false; // the last submitted frame went to the virtual screen
    glm::vec2 screen_size{};   // metres
    glm::uvec2 window_size{};
+   glm::uvec2 game_screen_size{};
    bool pointer_valid = false;
    glm::vec2 pointer_uv{}; // 0..1 across the screen from the top-left
    bool pointer_homed = false;
@@ -5329,7 +5330,10 @@ void update_menu_pointer() noexcept
       }
    }
 
-   if (!state.pointer_valid || state.window_size.x == 0) {
+   const glm::uvec2 screen_px = state.game_screen_size.x > 0 ? state.game_screen_size
+                                                            : state.window_size;
+
+   if (!state.pointer_valid || screen_px.x == 0) {
       state.pointer_homed = false;
 
       return;
@@ -5341,20 +5345,21 @@ void update_menu_pointer() noexcept
    }
 
    if (game_cursor_ready()) {
-      // The game hit-tests in its own screen pixels. Those limits are the window /
-      // UI size, not the stereo back buffer. UV is across the menu image we show.
+      // The game hit-tests in its own UI pixels, not the desktop or the stereo buffer.
+      // UV is across the menu image we show.
       float limit_x = static_cast<float>(state.cursor_limits[0]);
       float limit_y = static_cast<float>(state.cursor_limits[1]);
 
       if (limit_x < 1.0f || limit_y < 1.0f) {
-         limit_x = static_cast<float>(state.window_size.x);
-         limit_y = static_cast<float>(state.window_size.y);
+         limit_x = static_cast<float>(screen_px.x);
+         limit_y = static_cast<float>(screen_px.y);
       }
 
       if (!std::exchange(state.cursor_limits_logged, true)) {
          log_fmt(Log_level::info,
-                 "VR: menu cursor limits {}x{}, window {}x{}.", state.cursor_limits[0],
-                 state.cursor_limits[1], state.window_size.x, state.window_size.y);
+                 "VR: menu cursor limits {}x{}, game screen {}x{}, window {}x{}.",
+                 state.cursor_limits[0], state.cursor_limits[1], state.game_screen_size.x,
+                 state.game_screen_size.y, state.window_size.x, state.window_size.y);
       }
 
       state.cursor_position[0] =
@@ -5365,7 +5370,7 @@ void update_menu_pointer() noexcept
       return;
    }
 
-   const glm::vec2 window{state.window_size};
+   const glm::vec2 window{screen_px};
    const glm::vec2 target = state.pointer_uv * window;
 
    if (!state.pointer_homed) {
@@ -8826,6 +8831,28 @@ void init_session(ID3D11Device& device) noexcept
    log(Log_level::info, "VR: session created.");
 }
 
+bool available() noexcept
+{
+   return state.instance != nullptr;
+}
+
+void set_game_screen_size(const glm::uvec2 size) noexcept
+{
+   if (size.x == 0 || size.y == 0) return;
+
+   if (state.game_screen_size != size) {
+      log_fmt(Log_level::info, "VR: game UI screen {}x{} (window {}x{}).", size.x, size.y,
+              state.window_size.x, state.window_size.y);
+   }
+
+   state.game_screen_size = size;
+}
+
+auto game_screen_size() noexcept -> glm::uvec2
+{
+   return state.game_screen_size;
+}
+
 bool active() noexcept
 {
    return state.session_running;
@@ -10071,10 +10098,12 @@ auto menu_view_rect(const glm::uvec2 target_size) noexcept -> View_rect
 {
    const float target_w = static_cast<float>(std::max(target_size.x, 1u));
    const float target_h = static_cast<float>(std::max(target_size.y, 1u));
-   const float aspect = state.window_size.x > 0 && state.window_size.y > 0
-                           ? static_cast<float>(state.window_size.x) /
-                                static_cast<float>(state.window_size.y)
-                           : 16.0f / 9.0f;
+   const glm::uvec2 screen = state.game_screen_size.x > 0 && state.game_screen_size.y > 0
+                                ? state.game_screen_size
+                                : state.window_size;
+   const float aspect = screen.x > 0 && screen.y > 0
+                           ? static_cast<float>(screen.x) / static_cast<float>(screen.y)
+                           : 4.0f / 3.0f;
 
    float width = target_h * aspect;
    float height = target_h;
