@@ -114,6 +114,7 @@ auto entries() noexcept -> std::vector<Entry>
            Entry{"gesture_hip_radius", &s.gesture_hip_radius},
            Entry{"gesture_shoulder_radius", &s.gesture_shoulder_radius},
            Entry{"gesture_switch_cooldown", &s.gesture_switch_cooldown},
+           Entry{"gesture_show_zones", nullptr, &s.gesture_show_zones},
            Entry{"gesture_reload", nullptr, &s.gesture_reload},
            Entry{"gesture_reload_distance", &s.gesture_reload_distance},
            Entry{"gesture_reload_near", &s.gesture_reload_near},
@@ -212,8 +213,8 @@ void clamp_settings() noexcept
    s.bash_damage = std::clamp(s.bash_damage, 0.0f, 1000.0f);
    s.bash_push = std::clamp(s.bash_push, 0.0f, 12.0f);
    s.render_scale_percent = std::clamp(s.render_scale_percent, 40.0f, 150.0f);
-   s.gesture_hip_radius = std::clamp(s.gesture_hip_radius, 0.10f, 0.40f);
-   s.gesture_shoulder_radius = std::clamp(s.gesture_shoulder_radius, 0.10f, 0.40f);
+   s.gesture_hip_radius = std::clamp(s.gesture_hip_radius, 0.10f, 0.55f);
+   s.gesture_shoulder_radius = std::clamp(s.gesture_shoulder_radius, 0.10f, 0.55f);
    s.gesture_switch_cooldown = std::clamp(s.gesture_switch_cooldown, 0.20f, 1.50f);
    s.gesture_reload_distance = std::clamp(s.gesture_reload_distance, 0.06f, 0.30f);
    s.gesture_reload_near = std::clamp(s.gesture_reload_near, 0.10f, 0.40f);
@@ -934,14 +935,17 @@ auto draw_panel(ID3D11Device& device, ID3D11DeviceContext& dc, ID3D11RenderTarge
                                     &s.gesture_weapon_switch);
 
          if (s.gesture_weapon_switch) {
-            ImGui::TextWrapped("Free hand at the hip + grip: next secondary. Free "
-                               "hand over the shoulder + grip: next primary. The "
-                               "gun hand's grip stays the scope.");
-            changed |= slider("Hip zone", s.gesture_hip_radius, 0.10f, 0.40f, "%.2f m");
-            changed |= slider("Shoulder zone", s.gesture_shoulder_radius, 0.10f, 0.40f,
+            ImGui::TextWrapped("Free hand below the chest and out to either hip + "
+                               "grip: next secondary. Free hand behind the head at "
+                               "shoulder height + grip: next primary. Looking down "
+                               "does not move the zones. The gun hand's grip stays "
+                               "the scope.");
+            changed |= slider("Hip zone", s.gesture_hip_radius, 0.10f, 0.55f, "%.2f m");
+            changed |= slider("Shoulder zone", s.gesture_shoulder_radius, 0.10f, 0.55f,
                               "%.2f m");
             changed |= slider("Switch cooldown", s.gesture_switch_cooldown, 0.20f, 1.50f,
                               "%.2f s");
+            changed |= ImGui::Checkbox("Show hip / shoulder zones", &s.gesture_show_zones);
          }
 
          changed |= ImGui::Checkbox("Reload by pulling the free hand near the gun",
@@ -1033,9 +1037,10 @@ auto draw_panel(ID3D11Device& device, ID3D11DeviceContext& dc, ID3D11RenderTarge
             changed |= ImGui::Checkbox("Helmet visor (curved head HUD)", &s.head_hud_visor);
 
             if (s.head_hud_visor) {
-               ImGui::TextWrapped("The head HUD wraps like a clone visor. Distance stays "
-                                  "near a metre so the eyes can focus. Turn visor off for "
-                                  "the flat panel.");
+               ImGui::TextWrapped("The head HUD wraps like a clone visor and keeps the "
+                                  "flat HUD's proportions. Wrap only changes the curve. "
+                                  "Distance stays near a metre so the eyes can focus. "
+                                  "Turn visor off for the flat panel.");
                changed |= slider("Visor wrap", s.head_hud_visor_wrap, 25.0f, 110.0f,
                                  "%.0f deg");
                changed |= slider("Visor distance", s.head_hud_visor_distance, 0.70f, 1.40f,

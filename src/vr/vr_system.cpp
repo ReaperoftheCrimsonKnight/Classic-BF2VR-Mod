@@ -101,14 +101,13 @@ constexpr std::uint32_t throw_hold_frames = 8; // the camera stays on the throw 
 // melee::hurry_grenade_throw), at most this long: the longest wind-up the game has.
 constexpr float throw_max_hold_seconds = 0.9f;
 
-// Weapon-switch gestures: the free hand's grip in a head-relative zone. Hip is beside
-// and below the head; the shoulder is beside, a little above, and behind.
-constexpr float switch_hip_drop = 0.62f;     // metres below the head
-constexpr float switch_hip_side = 0.18f;     // metres to the free-hand side
-constexpr float switch_hip_back = 0.06f;
-constexpr float switch_shoulder_side = 0.16f;
-constexpr float switch_shoulder_up = 0.06f;
-constexpr float switch_shoulder_back = 0.18f;
+// Weapon-switch gestures use a yaw-only body frame (looking down does not move the
+// zones). Hip is anything below the chest and out to a side; shoulder is behind the
+// head at about shoulder height. Heights scale with the current head height.
+constexpr float switch_chest_fraction = 0.22f; // chest this far below the eyes
+constexpr float switch_hip_reach = 0.95f;      // metres from the head
+constexpr float switch_shoulder_reach = 0.80f;
+constexpr float switch_side_min = 0.07f;       // metres off the midline
 constexpr float switch_haptic_amplitude = 0.45f;
 constexpr float switch_haptic_seconds = 0.05f;
 
@@ -6599,11 +6598,81 @@ private:
    bool swapped;
 };
 
-auto head_relative(const glm::vec3 position) noexcept -> glm::vec3
+auto head_tracking_position() noexcept -> glm::vec3
 {
-   const glm::vec3 head = to_vec3(state.views[0].pose.position);
+   return (to_vec3(state.views[0].pose.position) + to_vec3(state.views[1].pose.position)) *
+          0.5f;
+}
 
-   return rotate(conjugate(state.views[0].pose.orientation), position - head);
+// Yaw-only body frame: +X right, +Y up, -Z forward. Looking down does not tilt it.
+void body_yaw_axes(glm::vec3& right, glm::vec3& forward) noexcept
+{
+   forward = horizontal(rotate(state.views[0].pose.orientation, {0.0f, 0.0f, -1.0f}));
+   right = horizontal(rotate(state.views[0].pose.orientation, {1.0f, 0.0f, 0.0f}));
+
+   if (glm::length(forward) < 1e-3f) forward = {0.0f, 0.0f, -1.0f};
+   if (glm::length(right) < 1e-3f) right = {1.0f, 0.0f, 0.0f};
+}
+
+auto current_eye_height() noexcept -> float
+{
+   const float head_y = head_tracking_position().y;
+   const float floor = state.floor_valid ? state.floor_height
+                                         : head_y - settings().player_eye_height;
+
+   return std::max(head_y - floor, 0.80f);
+}
+
+struct Switch_zones {
+   bool in_hip = false;
+   bool in_shoulder = false;
+   glm::vec3 hip_left{};
+   glm::vec3 hip_right{};
+   glm::vec3 shoulder_left{};
+   glm::vec3 shoulder_right{};
+};
+
+auto classify_switch_zones(const glm::vec3 hand) noexcept -> Switch_zones
+{
+   const Settings& s = settings();
+   const glm::vec3 head = head_tracking_position();
+   glm::vec3 right{};
+   glm::vec3 forward{};
+   body_yaw_axes(right, forward);
+
+   const glm::vec3 delta = hand - head;
+   const float side = glm::dot(delta, right);
+   const float ahead = glm::dot(delta, forward);
+   const float eye_h = current_eye_height();
+   const float chest_drop =
+      std::max(0.12f, switch_chest_fraction * eye_h - (s.gesture_hip_radius - 0.32f));
+   const float hip_reach = switch_hip_reach + (s.gesture_hip_radius - 0.32f);
+   const float shoulder_reach = switch_shoulder_reach + (s.gesture_shoulder_radius - 0.28f);
+   const float shoulder_floor = head.y - 0.16f * eye_h - (s.gesture_shoulder_radius - 0.28f);
+
+   Switch_zones zones;
+   const float hip_y = head.y - std::max(0.28f, 0.42f * eye_h);
+   const float shoulder_y = head.y - 0.04f * eye_h;
+   const float hip_side = 0.16f + s.gesture_hip_radius * 0.25f;
+   const float shoulder_side = 0.14f + s.gesture_shoulder_radius * 0.25f;
+
+   zones.hip_left = head - right * hip_side + glm::vec3{0.0f, hip_y - head.y, 0.0f} -
+                    forward * 0.04f;
+   zones.hip_right = head + right * hip_side + glm::vec3{0.0f, hip_y - head.y, 0.0f} -
+                     forward * 0.04f;
+   zones.shoulder_left = head - right * shoulder_side +
+                         glm::vec3{0.0f, shoulder_y - head.y, 0.0f} - forward * 0.16f;
+   zones.shoulder_right = head + right * shoulder_side +
+                          glm::vec3{0.0f, shoulder_y - head.y, 0.0f} - forward * 0.16f;
+
+   const float reach = glm::length(delta);
+   const bool out_to_side = std::abs(side) >= switch_side_min || ahead < 0.04f;
+
+   zones.in_hip = hand.y <= head.y - chest_drop && out_to_side && reach <= hip_reach;
+   zones.in_shoulder = hand.y >= shoulder_floor && ahead <= 0.10f &&
+                       std::abs(side) >= switch_side_min * 0.5f && reach <= shoulder_reach;
+
+   return zones;
 }
 
 auto free_hand_position(bool& valid) noexcept -> glm::vec3
@@ -6654,19 +6723,12 @@ void update_weapon_switch_gesture(const bool on_foot, const bool off_grip,
 
    if (gun_valid && glm::distance(hand, gun) < hands_near_distance) return;
 
-   const glm::vec3 rel = head_relative(hand);
-   const float side = state.hands_swapped ? 1.0f : -1.0f;
-   const glm::vec3 hip{side * switch_hip_side, -switch_hip_drop, switch_hip_back};
-   const glm::vec3 shoulder{side * switch_shoulder_side, switch_shoulder_up,
-                            switch_shoulder_back};
-   const float hip_distance = glm::distance(rel, hip);
-   const float shoulder_distance = glm::distance(rel, shoulder);
-   const bool in_hip = hip_distance <= s.gesture_hip_radius;
-   const bool in_shoulder = shoulder_distance <= s.gesture_shoulder_radius;
+   const Switch_zones zones = classify_switch_zones(hand);
 
-   if (!in_hip && !in_shoulder) return;
+   if (!zones.in_hip && !zones.in_shoulder) return;
 
-   const bool secondary = in_hip && (!in_shoulder || hip_distance <= shoulder_distance);
+   // Below the chest wins if both match: a low behind-the-back grab is a hip draw.
+   const bool secondary = zones.in_hip;
 
    tap(secondary ? control_next_secondary : control_next_primary);
    haptic_pulse(0, switch_haptic_amplitude, switch_haptic_seconds);
@@ -10362,14 +10424,16 @@ auto hud_piece(const glm::vec4 piece, const glm::vec3 center, const glm::vec3 ri
 // in front of the eyes; the edges come toward the periphery.
 auto visor_point(const glm::vec3 head, const glm::vec3 head_right, const glm::vec3 head_up,
                  const glm::vec3 head_forward, const float u, const float v,
-                 const float distance, const float wrap_rad,
+                 const float distance, const float radius, const float wrap_rad,
                  const float half_height) noexcept -> glm::vec3
 {
    const float yaw = (u - 0.5f) * wrap_rad;
 
-   return head + head_right * (std::sin(yaw) * distance) +
+   // Centre stays `distance` in front of the eyes; `radius` is the cylinder radius, so
+   // wrap changes the curve without changing the HUD's arc length.
+   return head + head_right * (std::sin(yaw) * radius) +
           head_up * ((0.5f - v) * 2.0f * half_height) +
-          head_forward * (std::cos(yaw) * distance);
+          head_forward * (distance - radius + std::cos(yaw) * radius);
 }
 
 void add_visor_quad(const glm::vec3 p00, const glm::vec3 p10, const glm::vec3 p01,
@@ -10412,8 +10476,8 @@ void add_visor_solid(const glm::vec3 p00, const glm::vec3 p10, const glm::vec3 p
 // Tessellate one HUD rectangle onto the visor. `piece` is u0 v0 u1 v1 from the top left.
 void add_visor_piece(const glm::vec4 piece, const glm::vec3 head, const glm::vec3 head_right,
                      const glm::vec3 head_up, const glm::vec3 head_forward,
-                     const float distance, const float wrap_rad, const float half_height,
-                     const float u_scale, const float opacity,
+                     const float distance, const float radius, const float wrap_rad,
+                     const float half_height, const float u_scale, const float opacity,
                      std::vector<Hud_quad>& quads) noexcept
 {
    const float width = std::max(piece.z - piece.x, 0.0f);
@@ -10432,17 +10496,17 @@ void add_visor_piece(const glm::vec4 piece, const glm::vec3 head, const glm::vec
          const float u0 = piece.x + width * (static_cast<float>(col) / cols);
          const float u1 = piece.x + width * (static_cast<float>(col + 1) / cols);
          const glm::vec3 p00 =
-            visor_point(head, head_right, head_up, head_forward, u0, v1, distance, wrap_rad,
-                        half_height);
+            visor_point(head, head_right, head_up, head_forward, u0, v1, distance, radius,
+                        wrap_rad, half_height);
          const glm::vec3 p10 =
-            visor_point(head, head_right, head_up, head_forward, u1, v1, distance, wrap_rad,
-                        half_height);
+            visor_point(head, head_right, head_up, head_forward, u1, v1, distance, radius,
+                        wrap_rad, half_height);
          const glm::vec3 p01 =
-            visor_point(head, head_right, head_up, head_forward, u0, v0, distance, wrap_rad,
-                        half_height);
+            visor_point(head, head_right, head_up, head_forward, u0, v0, distance, radius,
+                        wrap_rad, half_height);
          const glm::vec3 p11 =
-            visor_point(head, head_right, head_up, head_forward, u1, v0, distance, wrap_rad,
-                        half_height);
+            visor_point(head, head_right, head_up, head_forward, u1, v0, distance, radius,
+                        wrap_rad, half_height);
 
          add_visor_quad(p00, p10, p01, p11, {u0, v0, u1, v1}, u_scale, opacity, quads);
       }
@@ -10450,8 +10514,9 @@ void add_visor_piece(const glm::vec4 piece, const glm::vec3 head, const glm::vec
 }
 
 void add_visor_shell(const glm::vec3 head, const glm::vec3 head_right, const glm::vec3 head_up,
-                     const glm::vec3 head_forward, const float distance, const float wrap_rad,
-                     const float half_height, const float tint, const bool frame,
+                     const glm::vec3 head_forward, const float distance, const float radius,
+                     const float wrap_rad, const float half_height, const float tint,
+                     const bool frame,
                      std::vector<Hud_quad>& quads) noexcept
 {
    constexpr int cols = 16;
@@ -10469,13 +10534,13 @@ void add_visor_shell(const glm::vec3 head, const glm::vec3 head_right, const glm
             const float u1 = static_cast<float>(col + 1) / cols;
 
             add_visor_solid(
-               visor_point(head, head_right, head_up, head_forward, u0, v1, distance,
+               visor_point(head, head_right, head_up, head_forward, u0, v1, distance, radius,
                            wrap_rad, half_height),
-               visor_point(head, head_right, head_up, head_forward, u1, v1, distance,
+               visor_point(head, head_right, head_up, head_forward, u1, v1, distance, radius,
                            wrap_rad, half_height),
-               visor_point(head, head_right, head_up, head_forward, u0, v0, distance,
+               visor_point(head, head_right, head_up, head_forward, u0, v0, distance, radius,
                            wrap_rad, half_height),
-               visor_point(head, head_right, head_up, head_forward, u1, v0, distance,
+               visor_point(head, head_right, head_up, head_forward, u1, v0, distance, radius,
                            wrap_rad, half_height),
                glass, quads);
          }
@@ -10489,13 +10554,13 @@ void add_visor_shell(const glm::vec3 head, const glm::vec3 head_right, const glm
 
    const auto strip = [&](const float u0, const float v0, const float u1, const float v1) {
       add_visor_solid(visor_point(head, head_right, head_up, head_forward, u0, v1, distance,
-                                  wrap_rad, half_height),
+                                  radius, wrap_rad, half_height),
                       visor_point(head, head_right, head_up, head_forward, u1, v1, distance,
-                                  wrap_rad, half_height),
+                                  radius, wrap_rad, half_height),
                       visor_point(head, head_right, head_up, head_forward, u0, v0, distance,
-                                  wrap_rad, half_height),
+                                  radius, wrap_rad, half_height),
                       visor_point(head, head_right, head_up, head_forward, u1, v0, distance,
-                                  wrap_rad, half_height),
+                                  radius, wrap_rad, half_height),
                       edge, quads);
    };
 
@@ -10696,8 +10761,35 @@ void draw_hud(ID3D11DeviceContext& dc, ID3D11RenderTargetView& rtv,
       body_scaled(first, hand.position);
    }
 
+   const auto add_zone_markers = [&]() {
+      if (!s.gesture_show_zones || !s.gesture_weapon_switch || !state.views_valid) return;
+
+      const Switch_zones zones = classify_switch_zones(head_tracking_position());
+      const auto marker = [&](const glm::vec3 tracking, const glm::vec4 color) {
+         const glm::vec3 center =
+            world.position + state.anchor_offset +
+            state.tracking_scale * tracking_to_world(tracking - state.tracking_reference);
+         const float size = 0.025f * state.tracking_scale;
+
+         quads.push_back({.center = center,
+                          .right = head_right * size,
+                          .up = head_up * size,
+                          .uv = {},
+                          .backing = false,
+                          .blended = true,
+                          .solid = true,
+                          .color = color});
+      };
+
+      marker(zones.hip_left, {0.95f, 0.55f, 0.10f, 0.85f});
+      marker(zones.hip_right, {0.95f, 0.55f, 0.10f, 0.85f});
+      marker(zones.shoulder_left, {0.20f, 0.75f, 1.0f, 0.85f});
+      marker(zones.shoulder_right, {0.20f, 0.75f, 1.0f, 0.85f});
+   };
+
    // The rest in front of the eyes (if wanted there), around the crosshair's region.
    if (!s.head_hud) {
+      add_zone_markers();
       draw_hud_quads(*state.device, dc, rtv, eyes_size(target_size), eye_view_projection,
                      layer, quads);
 
@@ -10706,31 +10798,32 @@ void draw_hud(ID3D11DeviceContext& dc, ID3D11RenderTargetView& rtv,
 
    if (s.head_hud_visor) {
       const float distance = s.head_hud_visor_distance;
-      const float wrap_rad =
-         s.head_hud_visor_wrap * s.hud_size * std::numbers::pi_v<float> / 180.0f;
+      const float wrap_rad = s.head_hud_visor_wrap * std::numbers::pi_v<float> / 180.0f;
       const float half_height = hud_tan.y * distance * s.hud_size;
+      const float arc_length = 2.0f * hud_tan.x * distance * s.hud_size;
+      const float radius = arc_length / std::max(wrap_rad, 0.10f);
 
-      add_visor_shell(head, head_right, head_up, head_forward, distance, wrap_rad,
+      add_visor_shell(head, head_right, head_up, head_forward, distance, radius, wrap_rad,
                       half_height, s.head_hud_visor_tint, s.head_hud_visor_frame, quads);
 
       if (crosshair_moved) {
          add_visor_piece({0.0f, 0.0f, 1.0f, cross.y}, head, head_right, head_up, head_forward,
-                         distance, wrap_rad, half_height, u_scale, s.head_hud_visor_opacity,
-                         quads);
+                         distance, radius, wrap_rad, half_height, u_scale,
+                         s.head_hud_visor_opacity, quads);
          add_visor_piece({0.0f, cross.w, 1.0f, 1.0f}, head, head_right, head_up, head_forward,
-                         distance, wrap_rad, half_height, u_scale, s.head_hud_visor_opacity,
-                         quads);
+                         distance, radius, wrap_rad, half_height, u_scale,
+                         s.head_hud_visor_opacity, quads);
          add_visor_piece({0.0f, cross.y, cross.x, cross.w}, head, head_right, head_up,
-                         head_forward, distance, wrap_rad, half_height, u_scale,
+                         head_forward, distance, radius, wrap_rad, half_height, u_scale,
                          s.head_hud_visor_opacity, quads);
          add_visor_piece({cross.z, cross.y, 1.0f, cross.w}, head, head_right, head_up,
-                         head_forward, distance, wrap_rad, half_height, u_scale,
+                         head_forward, distance, radius, wrap_rad, half_height, u_scale,
                          s.head_hud_visor_opacity, quads);
       }
       else {
          add_visor_piece({0.0f, 0.0f, 1.0f, 1.0f}, head, head_right, head_up, head_forward,
-                         distance, wrap_rad, half_height, u_scale, s.head_hud_visor_opacity,
-                         quads);
+                         distance, radius, wrap_rad, half_height, u_scale,
+                         s.head_hud_visor_opacity, quads);
       }
    }
    else {
@@ -10750,6 +10843,8 @@ void draw_hud(ID3D11DeviceContext& dc, ID3D11RenderTargetView& rtv,
          quads.push_back(hud_piece({0.0f, 0.0f, 1.0f, 1.0f}, center, right, up, u_scale));
       }
    }
+
+   add_zone_markers();
 
    draw_hud_quads(*state.device, dc, rtv, eyes_size(target_size), eye_view_projection,
                   layer, quads);

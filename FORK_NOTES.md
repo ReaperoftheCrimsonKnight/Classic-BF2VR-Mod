@@ -73,7 +73,12 @@ Uses the **free hand** (the hand that is not holding the gun). After a hand swap
 - Hip + grip: next secondary weapon (pistol, launcher, …).
 - Over the shoulder + grip: next primary weapon (rifle, heavy, …).
 
-The hip zone is beside and below the head. The shoulder zone is beside the head, a little above it, and behind it. Both are head-relative, so looking around does not move the zones with the room.
+The zones use a yaw-only body frame, so looking down does not move them. Heights scale with the current head height, including seated play.
+
+- Hip: free hand below about chest height, out to either hip, not near the gun.
+- Shoulder: free hand behind the head, around shoulder height, on either side.
+
+Turn on **Show hip / shoulder zones** in the VR panel to see orange hip markers and blue shoulder markers.
 
 The gesture is ignored while two-handing, while the hands are together for a hand swap, while a grenade is held, and while the free hand is near the gun. A haptic pulse plays on success. There is a cooldown so one grab does not cycle twice.
 
@@ -82,9 +87,10 @@ The game only has next-primary and next-secondary, so the gesture cycles.
 | Key | Default |
 |---|---|
 | `gesture_weapon_switch` | 1 |
-| `gesture_hip_radius` | 0.22 |
-| `gesture_shoulder_radius` | 0.22 |
+| `gesture_hip_radius` | 0.32 |
+| `gesture_shoulder_radius` | 0.28 |
 | `gesture_switch_cooldown` | 0.45 |
+| `gesture_show_zones` | 0 |
 
 ### Reload
 
@@ -105,7 +111,7 @@ The flat head-locked HUD is still available. This fork adds an optional **visor*
 In the VR panel, under **HUD**:
 
 - **Helmet visor** on/off. Default on in this fork. Turn it off for the original flat panel.
-- **Visor wrap**: how far the HUD curves, in degrees.
+- **Visor wrap**: how strongly the HUD curves, in degrees. The HUD keeps the flat head HUD's width and height; wrap only changes the curve.
 - **Visor distance**: how far the visor sits in front of the eyes.
 - **Visor opacity**: slight transparency of the HUD on the glass.
 - **Visor tint**: a subtle dark wash.
@@ -118,7 +124,7 @@ Defaults are chosen for comfort: the visor centre stays near the old 1 m head HU
 | Key | Default | Meaning |
 |---|---|---|
 | `head_hud_visor` | 1 | Curved visor when the head HUD is on |
-| `head_hud_visor_wrap` | 70 | Horizontal wrap, degrees (25–110) |
+| `head_hud_visor_wrap` | 70 | Curvature, degrees (25–110). Does not change HUD proportions |
 | `head_hud_visor_distance` | 0.95 | Metres in front of the eyes (0.70–1.40) |
 | `head_hud_visor_opacity` | 0.90 | HUD opacity on the visor (0.40–1.00) |
 | `head_hud_visor_tint` | 0.16 | Dark visor glass (0–0.50) |
