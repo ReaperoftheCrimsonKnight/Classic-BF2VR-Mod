@@ -78,7 +78,7 @@ The zones use a yaw-only body frame, so looking down does not move them. Heights
 - Hip: free hand below about chest height, out to either hip, not near the gun.
 - Shoulder: free hand behind the head, around shoulder height, on either side.
 
-Turn on **Show hip / shoulder zones** in the VR panel to see orange hip markers and blue shoulder markers.
+**Show weapon-switch zones** in the VR panel is on by default. It draws a small glowing ring at each hip and each shoulder. Hip / secondary rings are orange. Shoulder / primary rings are cyan. The ring nearest the free hand grows and brightens while that hand is inside the zone. Turn the toggle off to hide the rings.
 
 The gesture is ignored while two-handing, while the hands are together for a hand swap, while a grenade is held, and while the free hand is near the gun. A haptic pulse plays on success. There is a cooldown so one grab does not cycle twice.
 
@@ -90,7 +90,7 @@ The game only has next-primary and next-secondary, so the gesture cycles.
 | `gesture_hip_radius` | 0.32 |
 | `gesture_shoulder_radius` | 0.28 |
 | `gesture_switch_cooldown` | 0.45 |
-| `gesture_show_zones` | 0 |
+| `gesture_show_zones` | 1 |
 
 ### Reload
 

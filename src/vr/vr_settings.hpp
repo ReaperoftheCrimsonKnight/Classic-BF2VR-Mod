@@ -197,7 +197,7 @@ struct Settings {
    float gesture_hip_radius = 0.32f;
    float gesture_shoulder_radius = 0.28f;
    float gesture_switch_cooldown = 0.45f; // seconds between switches
-   bool gesture_show_zones = false;       // debug markers at the hip / shoulder zones
+   bool gesture_show_zones = true;        // glowing markers at the hip / shoulder zones
 
    // Reload gesture: the free hand grabs near the gun and pulls down or back.
    bool gesture_reload = true;

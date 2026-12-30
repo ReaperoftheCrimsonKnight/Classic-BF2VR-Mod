@@ -949,7 +949,7 @@ auto draw_panel(ID3D11Device& device, ID3D11DeviceContext& dc, ID3D11RenderTarge
                               "%.2f m");
             changed |= slider("Switch cooldown", s.gesture_switch_cooldown, 0.20f, 1.50f,
                               "%.2f s");
-            changed |= ImGui::Checkbox("Show hip / shoulder zones", &s.gesture_show_zones);
+            changed |= ImGui::Checkbox("Show weapon-switch zones", &s.gesture_show_zones);
          }
 
          changed |= ImGui::Checkbox("Reload by pulling the free hand near the gun",

@@ -10895,26 +10895,49 @@ void draw_hud(ID3D11DeviceContext& dc, ID3D11RenderTargetView& rtv,
       if (!s.gesture_show_zones || !s.gesture_weapon_switch || !state.views_valid) return;
 
       const Switch_zones zones = classify_switch_zones(head_tracking_position());
-      const auto marker = [&](const glm::vec3 tracking, const glm::vec4 color) {
+      bool hand_valid = false;
+      const glm::vec3 hand = free_hand_position(hand_valid);
+      const Switch_zones hand_zones =
+         hand_valid ? classify_switch_zones(hand) : Switch_zones{};
+      const bool hip_hot = hand_zones.in_hip;
+      const bool shoulder_hot = hand_zones.in_shoulder && !hand_zones.in_hip;
+      const bool hip_left_hot =
+         hip_hot && glm::distance(hand, zones.hip_left) <= glm::distance(hand, zones.hip_right);
+      const bool shoulder_left_hot =
+         shoulder_hot &&
+         glm::distance(hand, zones.shoulder_left) <= glm::distance(hand, zones.shoulder_right);
+
+      const auto marker = [&](const glm::vec3 tracking, glm::vec4 color, const bool hot) {
          const glm::vec3 center =
             world.position + state.anchor_offset +
             state.tracking_scale * tracking_to_world(tracking - state.tracking_reference);
-         const float size = 0.025f * state.tracking_scale;
+         const float size = (hot ? 0.080f : 0.055f) * state.tracking_scale;
+
+         if (hot) {
+            color = glm::mix(color, glm::vec4{1.0f, 1.0f, 1.0f, 1.0f}, 0.40f);
+            color.a = 1.0f;
+         }
+         else {
+            color.a = 0.78f;
+         }
 
          quads.push_back({.center = center,
                           .right = head_right * size,
                           .up = head_up * size,
-                          .uv = {},
+                          .uv = {0.0f, 0.0f, 1.0f, 1.0f},
                           .backing = false,
                           .blended = true,
                           .solid = true,
+                          .marker = true,
                           .color = color});
       };
 
-      marker(zones.hip_left, {0.95f, 0.55f, 0.10f, 0.85f});
-      marker(zones.hip_right, {0.95f, 0.55f, 0.10f, 0.85f});
-      marker(zones.shoulder_left, {0.20f, 0.75f, 1.0f, 0.85f});
-      marker(zones.shoulder_right, {0.20f, 0.75f, 1.0f, 0.85f});
+      // Orange: hip / next secondary. Cyan: shoulder / next primary.
+      marker(zones.hip_left, {1.0f, 0.48f, 0.06f, 1.0f}, hip_left_hot);
+      marker(zones.hip_right, {1.0f, 0.48f, 0.06f, 1.0f}, hip_hot && !hip_left_hot);
+      marker(zones.shoulder_left, {0.12f, 0.82f, 1.0f, 1.0f}, shoulder_left_hot);
+      marker(zones.shoulder_right, {0.12f, 0.82f, 1.0f, 1.0f},
+             shoulder_hot && !shoulder_left_hot);
    };
 
    // The rest in front of the eyes (if wanted there), around the crosshair's region.
