@@ -4,7 +4,7 @@ This fork of [addvans/Classic-BF2VR-Mod](https://github.com/addvans/Classic-BF2V
 
 Open the in-game VR panel by holding **Y** in a match (or use the panel beside the menu screen). Settings are saved in `GameData\bf2vr_settings.txt`.
 
-The owner already uses `move_direction 0` (headset-relative movement) and `head_hud 1`. Those keys are unchanged.
+The owner already uses `move_direction 0` (headset-relative movement) and `head_hud 1`. Those keys are unchanged. With `head_hud 1`, this fork also turns on the visor HUD unless `head_hud_visor` is set to 0.
 
 ## New default layout
 
@@ -97,6 +97,34 @@ Grab near the gun with the free hand's grip and pull **down or back**, like a ma
 | `gesture_reload_near` | 0.22 |
 
 Grenade throw (`gesture_throw`, default 1) is unchanged: hold the off-hand trigger, swing, let go.
+
+## Helmet visor HUD
+
+The flat head-locked HUD is still available. This fork adds an optional **visor** mode that draws the same head HUD on a curved cylinder in front of the eyes, so the edges wrap toward the periphery like a clone trooper visor.
+
+In the VR panel, under **HUD**:
+
+- **Helmet visor** on/off. Default on in this fork. Turn it off for the original flat panel.
+- **Visor wrap**: how far the HUD curves, in degrees.
+- **Visor distance**: how far the visor sits in front of the eyes.
+- **Visor opacity**: slight transparency of the HUD on the glass.
+- **Visor tint**: a subtle dark wash.
+- **Visor edge frame**: a thin rim around the visor.
+
+The crosshair still sits on the gun and is cut out of the head HUD, same as before. Wrist HUD is unchanged.
+
+Defaults are chosen for comfort: the visor centre stays near the old 1 m head HUD, and the distance cannot go below 0.70 m, which is close enough to feel like a visor without the usual near-eye strain or doubling.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `head_hud_visor` | 1 | Curved visor when the head HUD is on |
+| `head_hud_visor_wrap` | 70 | Horizontal wrap, degrees (25–110) |
+| `head_hud_visor_distance` | 0.95 | Metres in front of the eyes (0.70–1.40) |
+| `head_hud_visor_opacity` | 0.90 | HUD opacity on the visor (0.40–1.00) |
+| `head_hud_visor_tint` | 0.16 | Dark visor glass (0–0.50) |
+| `head_hud_visor_frame` | 1 | Thin edge frame |
+
+`hud_size` still scales the visor. `head_hud` still turns the head HUD on or off.
 
 ## Install a test build
 

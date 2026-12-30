@@ -133,6 +133,14 @@ struct Settings {
    float hud_size = 0.9f;
    bool head_hud = false;
    bool wrist_hud = true;
+   // Head HUD on a cylindrical visor (this fork: on when the head HUD is used). Off
+   // keeps the original flat panel. Distance stays far enough to avoid eye strain.
+   bool head_hud_visor = true;
+   float head_hud_visor_wrap = 70.0f;     // horizontal wrap, degrees
+   float head_hud_visor_distance = 0.95f; // metres in front of the eyes
+   float head_hud_visor_opacity = 0.90f;  // HUD opacity on the visor
+   float head_hud_visor_tint = 0.16f;     // dark visor glass, 0 = none
+   bool head_hud_visor_frame = true;      // thin edge frame
 
    // The first-person model's arms drawn in the hands (off: only the gun, for videos).
    bool show_left_arm = true;

@@ -84,6 +84,12 @@ auto entries() noexcept -> std::vector<Entry>
            Entry{"hud_size", &s.hud_size},
            Entry{"head_hud", nullptr, &s.head_hud},
            Entry{"wrist_hud", nullptr, &s.wrist_hud},
+           Entry{"head_hud_visor", nullptr, &s.head_hud_visor},
+           Entry{"head_hud_visor_wrap", &s.head_hud_visor_wrap},
+           Entry{"head_hud_visor_distance", &s.head_hud_visor_distance},
+           Entry{"head_hud_visor_opacity", &s.head_hud_visor_opacity},
+           Entry{"head_hud_visor_tint", &s.head_hud_visor_tint},
+           Entry{"head_hud_visor_frame", nullptr, &s.head_hud_visor_frame},
            Entry{"show_left_arm", nullptr, &s.show_left_arm},
            Entry{"show_right_arm", nullptr, &s.show_right_arm},
            Entry{"hand_smoothing", &s.hand_smoothing},
@@ -173,6 +179,10 @@ void clamp_settings() noexcept
    s.scope_size = std::clamp(s.scope_size, 0.05f, 0.25f);
    s.scope_height = std::clamp(s.scope_height, -0.05f, 0.3f);
    s.hud_size = std::clamp(s.hud_size, 0.4f, 1.2f);
+   s.head_hud_visor_wrap = std::clamp(s.head_hud_visor_wrap, 25.0f, 110.0f);
+   s.head_hud_visor_distance = std::clamp(s.head_hud_visor_distance, 0.70f, 1.40f);
+   s.head_hud_visor_opacity = std::clamp(s.head_hud_visor_opacity, 0.40f, 1.00f);
+   s.head_hud_visor_tint = std::clamp(s.head_hud_visor_tint, 0.0f, 0.50f);
    s.hand_smoothing = std::clamp(s.hand_smoothing, 0.0f, 1.0f);
    s.turret_eye_right = std::clamp(s.turret_eye_right, -1.0f, 1.0f);
    s.turret_eye_up = std::clamp(s.turret_eye_up, -1.0f, 1.0f);
@@ -1018,7 +1028,24 @@ auto draw_panel(ID3D11Device& device, ID3D11DeviceContext& dc, ID3D11RenderTarge
          changed |= ImGui::Checkbox("Draw HUD on the wrists", &s.wrist_hud);
          changed |= ImGui::Checkbox("Draw HUD on the head", &s.head_hud);
 
-         if (s.head_hud) changed |= slider("HUD size", s.hud_size, 0.4f, 1.2f, "%.2f");
+         if (s.head_hud) {
+            changed |= slider("HUD size", s.hud_size, 0.4f, 1.2f, "%.2f");
+            changed |= ImGui::Checkbox("Helmet visor (curved head HUD)", &s.head_hud_visor);
+
+            if (s.head_hud_visor) {
+               ImGui::TextWrapped("The head HUD wraps like a clone visor. Distance stays "
+                                  "near a metre so the eyes can focus. Turn visor off for "
+                                  "the flat panel.");
+               changed |= slider("Visor wrap", s.head_hud_visor_wrap, 25.0f, 110.0f,
+                                 "%.0f deg");
+               changed |= slider("Visor distance", s.head_hud_visor_distance, 0.70f, 1.40f,
+                                 "%.2f m");
+               changed |= slider("Visor opacity", s.head_hud_visor_opacity, 0.40f, 1.00f,
+                                 "%.2f");
+               changed |= slider("Visor tint", s.head_hud_visor_tint, 0.0f, 0.50f, "%.2f");
+               changed |= ImGui::Checkbox("Visor edge frame", &s.head_hud_visor_frame);
+            }
+         }
       }
 
       if (ImGui::CollapsingHeader("Turret")) {

@@ -22,6 +22,7 @@ struct Hud_quad {
    bool blended = false;
    bool solid = false;
    glm::vec4 color{};
+   float opacity = 1.0f; // multiplies the sampled HUD (1 = unchanged)
 };
 
 // World-space quads into both halves of the side-by-side target (left eye left), with

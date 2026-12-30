@@ -10358,6 +10358,153 @@ auto hud_piece(const glm::vec4 piece, const glm::vec3 center, const glm::vec3 ri
            .blended = true};
 }
 
+// Cylindrical visor: u across the wrap, v down the HUD. The centre sits `distance`
+// in front of the eyes; the edges come toward the periphery.
+auto visor_point(const glm::vec3 head, const glm::vec3 head_right, const glm::vec3 head_up,
+                 const glm::vec3 head_forward, const float u, const float v,
+                 const float distance, const float wrap_rad,
+                 const float half_height) noexcept -> glm::vec3
+{
+   const float yaw = (u - 0.5f) * wrap_rad;
+
+   return head + head_right * (std::sin(yaw) * distance) +
+          head_up * ((0.5f - v) * 2.0f * half_height) +
+          head_forward * (std::cos(yaw) * distance);
+}
+
+void add_visor_quad(const glm::vec3 p00, const glm::vec3 p10, const glm::vec3 p01,
+                    const glm::vec3 p11, const glm::vec4 uv, const float u_scale,
+                    const float opacity, std::vector<Hud_quad>& quads) noexcept
+{
+   const glm::vec3 left = (p00 + p01) * 0.5f;
+   const glm::vec3 right = (p10 + p11) * 0.5f;
+   const glm::vec3 bottom = (p00 + p10) * 0.5f;
+   const glm::vec3 top = (p01 + p11) * 0.5f;
+
+   quads.push_back({.center = (left + right) * 0.5f,
+                    .right = (right - left) * 0.5f,
+                    .up = (top - bottom) * 0.5f,
+                    .uv = {uv.x * u_scale, uv.y, uv.z * u_scale, uv.w},
+                    .backing = false,
+                    .blended = true,
+                    .opacity = opacity});
+}
+
+void add_visor_solid(const glm::vec3 p00, const glm::vec3 p10, const glm::vec3 p01,
+                     const glm::vec3 p11, const glm::vec4 color,
+                     std::vector<Hud_quad>& quads) noexcept
+{
+   const glm::vec3 left = (p00 + p01) * 0.5f;
+   const glm::vec3 right = (p10 + p11) * 0.5f;
+   const glm::vec3 bottom = (p00 + p10) * 0.5f;
+   const glm::vec3 top = (p01 + p11) * 0.5f;
+
+   quads.push_back({.center = (left + right) * 0.5f,
+                    .right = (right - left) * 0.5f,
+                    .up = (top - bottom) * 0.5f,
+                    .uv = {},
+                    .backing = false,
+                    .blended = true,
+                    .solid = true,
+                    .color = color});
+}
+
+// Tessellate one HUD rectangle onto the visor. `piece` is u0 v0 u1 v1 from the top left.
+void add_visor_piece(const glm::vec4 piece, const glm::vec3 head, const glm::vec3 head_right,
+                     const glm::vec3 head_up, const glm::vec3 head_forward,
+                     const float distance, const float wrap_rad, const float half_height,
+                     const float u_scale, const float opacity,
+                     std::vector<Hud_quad>& quads) noexcept
+{
+   const float width = std::max(piece.z - piece.x, 0.0f);
+   const float height = std::max(piece.w - piece.y, 0.0f);
+
+   if (width < 1e-4f || height < 1e-4f) return;
+
+   const int cols = std::max(1, static_cast<int>(std::ceil(width * 16.0f)));
+   const int rows = std::max(1, static_cast<int>(std::ceil(height * 8.0f)));
+
+   for (int row = 0; row < rows; ++row) {
+      const float v0 = piece.y + height * (static_cast<float>(row) / rows);
+      const float v1 = piece.y + height * (static_cast<float>(row + 1) / rows);
+
+      for (int col = 0; col < cols; ++col) {
+         const float u0 = piece.x + width * (static_cast<float>(col) / cols);
+         const float u1 = piece.x + width * (static_cast<float>(col + 1) / cols);
+         const glm::vec3 p00 =
+            visor_point(head, head_right, head_up, head_forward, u0, v1, distance, wrap_rad,
+                        half_height);
+         const glm::vec3 p10 =
+            visor_point(head, head_right, head_up, head_forward, u1, v1, distance, wrap_rad,
+                        half_height);
+         const glm::vec3 p01 =
+            visor_point(head, head_right, head_up, head_forward, u0, v0, distance, wrap_rad,
+                        half_height);
+         const glm::vec3 p11 =
+            visor_point(head, head_right, head_up, head_forward, u1, v0, distance, wrap_rad,
+                        half_height);
+
+         add_visor_quad(p00, p10, p01, p11, {u0, v0, u1, v1}, u_scale, opacity, quads);
+      }
+   }
+}
+
+void add_visor_shell(const glm::vec3 head, const glm::vec3 head_right, const glm::vec3 head_up,
+                     const glm::vec3 head_forward, const float distance, const float wrap_rad,
+                     const float half_height, const float tint, const bool frame,
+                     std::vector<Hud_quad>& quads) noexcept
+{
+   constexpr int cols = 16;
+   constexpr int rows = 8;
+
+   if (tint > 0.001f) {
+      const glm::vec4 glass{0.015f, 0.020f, 0.028f, tint};
+
+      for (int row = 0; row < rows; ++row) {
+         const float v0 = static_cast<float>(row) / rows;
+         const float v1 = static_cast<float>(row + 1) / rows;
+
+         for (int col = 0; col < cols; ++col) {
+            const float u0 = static_cast<float>(col) / cols;
+            const float u1 = static_cast<float>(col + 1) / cols;
+
+            add_visor_solid(
+               visor_point(head, head_right, head_up, head_forward, u0, v1, distance,
+                           wrap_rad, half_height),
+               visor_point(head, head_right, head_up, head_forward, u1, v1, distance,
+                           wrap_rad, half_height),
+               visor_point(head, head_right, head_up, head_forward, u0, v0, distance,
+                           wrap_rad, half_height),
+               visor_point(head, head_right, head_up, head_forward, u1, v0, distance,
+                           wrap_rad, half_height),
+               glass, quads);
+         }
+      }
+   }
+
+   if (!frame) return;
+
+   const glm::vec4 edge{0.18f, 0.22f, 0.26f, 0.55f};
+   const float inset = 0.018f;
+
+   const auto strip = [&](const float u0, const float v0, const float u1, const float v1) {
+      add_visor_solid(visor_point(head, head_right, head_up, head_forward, u0, v1, distance,
+                                  wrap_rad, half_height),
+                      visor_point(head, head_right, head_up, head_forward, u1, v1, distance,
+                                  wrap_rad, half_height),
+                      visor_point(head, head_right, head_up, head_forward, u0, v0, distance,
+                                  wrap_rad, half_height),
+                      visor_point(head, head_right, head_up, head_forward, u1, v0, distance,
+                                  wrap_rad, half_height),
+                      edge, quads);
+   };
+
+   strip(0.0f, 0.0f, 1.0f, inset);
+   strip(0.0f, 1.0f - inset, 1.0f, 1.0f);
+   strip(0.0f, 0.0f, inset, 1.0f);
+   strip(1.0f - inset, 0.0f, 1.0f, 1.0f);
+}
+
 void draw_hud(ID3D11DeviceContext& dc, ID3D11RenderTargetView& rtv,
               const glm::uvec2 target_size, ID3D11ShaderResourceView& layer,
               const glm::uvec2 layer_size) noexcept
@@ -10557,18 +10704,51 @@ void draw_hud(ID3D11DeviceContext& dc, ID3D11RenderTargetView& rtv,
       return;
    }
 
-   const glm::vec3 center = head + head_forward * hud_overlay_distance;
-   const glm::vec3 right = head_right * (hud_tan.x * hud_overlay_distance * s.hud_size);
-   const glm::vec3 up = head_up * (hud_tan.y * hud_overlay_distance * s.hud_size);
+   if (s.head_hud_visor) {
+      const float distance = s.head_hud_visor_distance;
+      const float wrap_rad =
+         s.head_hud_visor_wrap * s.hud_size * std::numbers::pi_v<float> / 180.0f;
+      const float half_height = hud_tan.y * distance * s.hud_size;
 
-   if (crosshair_moved) {
-      quads.push_back(hud_piece({0.0f, 0.0f, 1.0f, cross.y}, center, right, up, u_scale));
-      quads.push_back(hud_piece({0.0f, cross.w, 1.0f, 1.0f}, center, right, up, u_scale));
-      quads.push_back(hud_piece({0.0f, cross.y, cross.x, cross.w}, center, right, up, u_scale));
-      quads.push_back(hud_piece({cross.z, cross.y, 1.0f, cross.w}, center, right, up, u_scale));
+      add_visor_shell(head, head_right, head_up, head_forward, distance, wrap_rad,
+                      half_height, s.head_hud_visor_tint, s.head_hud_visor_frame, quads);
+
+      if (crosshair_moved) {
+         add_visor_piece({0.0f, 0.0f, 1.0f, cross.y}, head, head_right, head_up, head_forward,
+                         distance, wrap_rad, half_height, u_scale, s.head_hud_visor_opacity,
+                         quads);
+         add_visor_piece({0.0f, cross.w, 1.0f, 1.0f}, head, head_right, head_up, head_forward,
+                         distance, wrap_rad, half_height, u_scale, s.head_hud_visor_opacity,
+                         quads);
+         add_visor_piece({0.0f, cross.y, cross.x, cross.w}, head, head_right, head_up,
+                         head_forward, distance, wrap_rad, half_height, u_scale,
+                         s.head_hud_visor_opacity, quads);
+         add_visor_piece({cross.z, cross.y, 1.0f, cross.w}, head, head_right, head_up,
+                         head_forward, distance, wrap_rad, half_height, u_scale,
+                         s.head_hud_visor_opacity, quads);
+      }
+      else {
+         add_visor_piece({0.0f, 0.0f, 1.0f, 1.0f}, head, head_right, head_up, head_forward,
+                         distance, wrap_rad, half_height, u_scale, s.head_hud_visor_opacity,
+                         quads);
+      }
    }
    else {
-      quads.push_back(hud_piece({0.0f, 0.0f, 1.0f, 1.0f}, center, right, up, u_scale));
+      const glm::vec3 center = head + head_forward * hud_overlay_distance;
+      const glm::vec3 right = head_right * (hud_tan.x * hud_overlay_distance * s.hud_size);
+      const glm::vec3 up = head_up * (hud_tan.y * hud_overlay_distance * s.hud_size);
+
+      if (crosshair_moved) {
+         quads.push_back(hud_piece({0.0f, 0.0f, 1.0f, cross.y}, center, right, up, u_scale));
+         quads.push_back(hud_piece({0.0f, cross.w, 1.0f, 1.0f}, center, right, up, u_scale));
+         quads.push_back(
+            hud_piece({0.0f, cross.y, cross.x, cross.w}, center, right, up, u_scale));
+         quads.push_back(
+            hud_piece({cross.z, cross.y, 1.0f, cross.w}, center, right, up, u_scale));
+      }
+      else {
+         quads.push_back(hud_piece({0.0f, 0.0f, 1.0f, 1.0f}, center, right, up, u_scale));
+      }
    }
 
    draw_hud_quads(*state.device, dc, rtv, eyes_size(target_size), eye_view_projection,
