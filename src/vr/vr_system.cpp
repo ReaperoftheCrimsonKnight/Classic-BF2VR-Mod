@@ -1074,6 +1074,7 @@ struct State {
    // Frames since the player last controlled an entity (soldier, vehicle, turret).
    std::uint32_t frames_without_player = 0;
    std::uint32_t frames_with_screen = 0; // see menu_after_frames_with_screen
+   std::uint32_t frames_without_menu_camera = 0;
    std::uint32_t weapon_gaps_logged = 0;
    std::uint32_t weapon_pass_draws = 0; // this frame, eye 0
    bool weapon_draws_log_pending = true; // log the next weapon pass draw by draw
@@ -10041,7 +10042,17 @@ void submit_frame(ID3D11DeviceContext& dc, ID3D11Texture2D& frame,
    const bool screen_lasts =
       state.frames_with_screen >= (was_menu ? 1u : menu_after_frames_with_screen);
 
-   state.menu_frame = state.main_camera_valid && (screen_lasts || no_weapon || no_player);
+   // A menu frame with no camera used to drop the virtual screen immediately, and the
+   // next frame put it back. Stay on the screen for a few missing-camera frames; a
+   // real world camera still leaves at once.
+   if (was_menu && !state.main_camera_valid) {
+      state.frames_without_menu_camera += 1;
+      state.menu_frame = state.frames_without_menu_camera < menu_after_frames_with_screen;
+   }
+   else {
+      state.frames_without_menu_camera = 0;
+      state.menu_frame = state.main_camera_valid && (screen_lasts || no_weapon || no_player);
+   }
 
    if (was_menu != state.menu_frame) {
       log_fmt(Log_level::info,

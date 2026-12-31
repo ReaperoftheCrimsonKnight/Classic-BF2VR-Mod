@@ -1782,6 +1782,34 @@ void Shader_patch::draw_for_each_eye(const UINT element_count,
                                     .MinDepth = 0.0f,
                                     .MaxDepth = 1.0f};
 
+      // The menu is drawn once, but the camera still has to be classified. Skipping
+      // that left the frame with no world camera, which dropped the virtual screen,
+      // and the next frame found the menu camera again: the view flipped every frame.
+      const vr::Draw_info draw_info{
+         .element_count = element_count,
+         .shader_name = _game_shader ? _game_shader->shader_name.c_str() : "",
+         .hard_skinned = _game_shader &&
+                         (_game_shader->vertex_shader_flags &
+                          shader::Vertex_shader_flags::hard_skinned) ==
+                            shader::Vertex_shader_flags::hard_skinned,
+         .skinned = (_game_shader &&
+                     (_game_shader->vertex_shader_flags &
+                      shader::Vertex_shader_flags::hard_skinned) ==
+                        shader::Vertex_shader_flags::hard_skinned) ||
+                    _cb_scene.vs_use_soft_skinning != 0,
+         .depthstencil = static_cast<int>(_current_depthstencil_id),
+         .object_position = {_cb_draw.world_matrix[0].w, _cb_draw.world_matrix[1].w,
+                             _cb_draw.world_matrix[2].w},
+         .object_rotation = glm::transpose(glm::mat3{glm::vec3{_cb_draw.world_matrix[0]},
+                                                     glm::vec3{_cb_draw.world_matrix[1]},
+                                                     glm::vec3{_cb_draw.world_matrix[2]}})};
+      std::array<glm::vec4, 4> eye_vp{};
+      glm::vec3 eye_position{};
+
+      vr::eye_view_projection(_cb_scene.projection_matrix, 0,
+                              _current_depthstencil_id == Game_depthstencil::farscene,
+                              draw_info, eye_vp, eye_position);
+
       _device_context->RSSetViewports(1, &viewport);
       issue_draw();
 

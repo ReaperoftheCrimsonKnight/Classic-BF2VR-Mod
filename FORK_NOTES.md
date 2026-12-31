@@ -136,7 +136,7 @@ Defaults are chosen for comfort: the visor centre stays near the old 1 m head HU
 
 Menus are drawn once into a rectangle with the game's UI aspect, then shown on the virtual screen at that same aspect. The pointer maps across that image, and a yellow dot shows where a click will land.
 
-The desktop resolution is not used for this. Shader Patch normally sizes the 800x600 interface from the monitor, which made menus stretch and overlap on an ultrawide desktop. In VR the interface stays 4:3, and the cursor is mapped in the game's UI pixels.
+The desktop resolution is not used for this. Shader Patch normally sizes the 800x600 interface from the monitor, which made menus stretch and overlap on an ultrawide desktop. In VR the interface stays 4:3, and the cursor is mapped in the game's UI pixels. A resolution the game itself requested, such as `/resolution 1152 864`, is kept.
 
 | Key | Default | Meaning |
 |---|---|---|

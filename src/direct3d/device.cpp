@@ -329,8 +329,10 @@ HRESULT Device::Reset(D3DPRESENT_PARAMETERS* params) noexcept
       const bool interface_screen = user_config.display.treat_800x600_as_interface &&
                                     requested_width == 800 && requested_height == 600 &&
                                     !params->Windowed;
-      const bool desktop_screen =
-         _actual_width == _monitor_width && _actual_height == _monitor_height;
+      // Only a request for the desktop itself. A requested 1152x864 on a 1280x800
+      // monitor is already the game's frame and must stay that size.
+      const bool desktop_screen = requested_width == _monitor_width &&
+                                  requested_height == _monitor_height;
 
       if (interface_screen || desktop_screen) {
          if (_monitor_width > _monitor_height) {
