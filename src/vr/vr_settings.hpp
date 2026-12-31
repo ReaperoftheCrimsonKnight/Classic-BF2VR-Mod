@@ -29,6 +29,52 @@ enum class Play_mode : int { standing, seated };
 
 enum class Vehicle_steer_mode : int { position, speed };
 
+// Controller inputs the player can assign to a game control. Face buttons, triggers,
+// grips, stick clicks and the menu button are digital; stick directions count as held
+// while that stick is pushed that way. 0 is unassigned.
+enum class Vr_input : int {
+   none = 0,
+   a,
+   b,
+   x,
+   y,
+   weapon_trigger,
+   off_trigger,
+   weapon_grip,
+   off_grip,
+   move_stick_click,
+   turn_stick_click,
+   menu,
+   turn_stick_up,
+   turn_stick_down,
+   turn_stick_left,
+   turn_stick_right,
+   move_stick_up,
+   move_stick_down,
+   move_stick_left,
+   move_stick_right,
+   count
+};
+
+// Game controls the player can put on a Vr_input. Fire and secondary fire are the
+// mouse buttons; the rest press the profile's keys. Zoom is the scope (guns) on foot.
+enum class Vr_bind : int {
+   fire = 0,
+   secondary_fire,
+   reload,
+   jump,
+   use,
+   crouch,
+   sprint,
+   pause,
+   squad,
+   next_primary,
+   next_secondary,
+   zoom,
+   lock,
+   count
+};
+
 struct Settings {
    // Comfort.
    bool vignette = true;          // darken the view's edges while moving or turning
@@ -87,6 +133,18 @@ struct Settings {
    float hud_size = 0.9f;
    bool head_hud = false;
    bool wrist_hud = true;
+   // Virtual screen for menus: width and distance in metres. Bigger and closer makes
+   // the menu text easier to read.
+   float screen_width = 3.0f;
+   float screen_distance = 1.6f;
+   // Head HUD on a cylindrical visor (this fork: on when the head HUD is used). Off
+   // keeps the original flat panel. Distance stays far enough to avoid eye strain.
+   bool head_hud_visor = true;
+   float head_hud_visor_wrap = 70.0f;     // horizontal wrap, degrees
+   float head_hud_visor_distance = 0.95f; // metres in front of the eyes
+   float head_hud_visor_opacity = 0.90f;  // HUD opacity on the visor
+   float head_hud_visor_tint = 0.16f;     // dark visor glass, 0 = none
+   bool head_hud_visor_frame = true;      // thin edge frame
 
    // The first-person model's arms drawn in the hands (off: only the gun, for videos).
    bool show_left_arm = true;
@@ -131,7 +189,39 @@ struct Settings {
    float droideka_eye_height = 0.8f;   // metres over the droideka's origin
    float droideka_eye_forward = 0.0f;  // metres along its heading
    float droideka_hide_radius = 1.0f;  // its own draws this close to its origin aren't drawn
+   // Droideka roll up / deploy also uses whatever input sprint is bound to.
+   bool droideka_roll_on_sprint = true;
    bool gesture_throw = true; // grenades: hold the left trigger, swing, let go
+
+   // Weapon-switch gestures: the free hand's grip at the hip cycles the secondary
+   // weapon, over the shoulder cycles the primary. Radii are metres, head-relative.
+   bool gesture_weapon_switch = true;
+   float gesture_hip_radius = 0.32f;
+   float gesture_shoulder_radius = 0.28f;
+   float gesture_switch_cooldown = 0.45f; // seconds between switches
+   bool gesture_show_zones = true;        // glowing markers at the hip / shoulder zones
+
+   // Reload gesture: the free hand grabs near the gun and pulls down or back.
+   bool gesture_reload = true;
+   float gesture_reload_distance = 0.14f; // metres of pull
+   float gesture_reload_near = 0.22f;     // how close the grab must start
+
+   // Which controller input does each Vr_bind. Defaults are this fork's layout
+   // (jump on the turn stick up; B and turn stick down unassigned). Classic
+   // upstream values are applied by apply_classic_bindings().
+   int bind_fire = static_cast<int>(Vr_input::weapon_trigger);
+   int bind_secondary_fire = static_cast<int>(Vr_input::off_trigger);
+   int bind_reload = static_cast<int>(Vr_input::a);
+   int bind_jump = static_cast<int>(Vr_input::turn_stick_up);
+   int bind_use = static_cast<int>(Vr_input::x);
+   int bind_crouch = static_cast<int>(Vr_input::turn_stick_click);
+   int bind_sprint = static_cast<int>(Vr_input::move_stick_click);
+   int bind_pause = static_cast<int>(Vr_input::y);
+   int bind_squad = static_cast<int>(Vr_input::menu);
+   int bind_next_primary = static_cast<int>(Vr_input::none);
+   int bind_next_secondary = static_cast<int>(Vr_input::none);
+   int bind_zoom = static_cast<int>(Vr_input::weapon_grip);
+   int bind_lock = static_cast<int>(Vr_input::none);
 
    // Quick reload: a bar of the reload's progress with a blue window; reload pressed
    // again inside it finishes the reload at once (once per reload). Shown under the
@@ -199,6 +289,16 @@ struct Settings {
 };
 
 auto settings() noexcept -> Settings&;
+
+// This fork's default layout, and the original upstream mapping (B jumps, turn
+// stick up / down cycle weapons).
+void apply_fork_bindings(Settings& s) noexcept;
+void apply_classic_bindings(Settings& s) noexcept;
+
+auto vr_input_name(const int input) noexcept -> const char*;
+auto vr_bind_name(const int bind) noexcept -> const char*;
+auto binding_of(const Settings& s, const Vr_bind bind) noexcept -> int;
+void set_binding(Settings& s, const Vr_bind bind, const int input) noexcept;
 
 // Reads bf2vr_settings.txt (once; later calls do nothing). Also takes the render scale
 // from the older bf2vr_render_scale.txt if the settings file has none.

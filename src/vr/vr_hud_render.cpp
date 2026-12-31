@@ -20,7 +20,7 @@ cbuffer Hud : register(b0)
    float4 right;  // half extent
    float4 up;     // half extent
    float4 uv;     // u0, v0, u1, v1
-   float4 mode;   // x: 1 = black backing, y: 1 = blended, z: 1 = solid colour
+   float4 mode;   // x: 1 = black backing, y: 1 = blended, z: 1 = solid colour, w: opacity
    float4 color;
 };
 
@@ -50,13 +50,29 @@ Vs_output quad_vs(uint id : SV_VertexID)
 
 float4 quad_ps(Vs_output input) : SV_Target
 {
-   if (mode.x > 0.5) return float4(0.0, 0.0, 0.0, 1.0);
-   if (mode.z > 0.5) return color;
+   const float opacity = mode.w > 0.0 ? mode.w : 1.0;
 
-   const float4 color = layer.Sample(linear_clamp, input.texcoords);
+   // Glowing ring: soft fill, bright rim, clear outside the circle.
+   if (mode.x > 1.5) {
+      const float2 p = input.texcoords * 2.0 - 1.0;
+      const float r = length(p);
+
+      if (r > 1.0) return float4(0.0, 0.0, 0.0, 0.0);
+
+      const float fill = saturate(1.0 - r);
+      const float ring = smoothstep(0.58, 0.74, r) * (1.0 - smoothstep(0.86, 1.0, r));
+      const float alpha = saturate(fill * fill * color.a * 0.45 + ring) * opacity;
+
+      return float4(color.rgb * alpha, alpha);
+   }
+
+   if (mode.x > 0.5) return float4(0.0, 0.0, 0.0, 1.0);
+   if (mode.z > 0.5) return color * opacity;
+
+   const float4 sampled = layer.Sample(linear_clamp, input.texcoords) * opacity;
 
    // Blended (premultiplied), or over black.
-   return mode.y > 0.5 ? color : float4(color.rgb, 1.0);
+   return mode.y > 0.5 ? sampled : float4(sampled.rgb, 1.0);
 }
 )";
 
@@ -219,13 +235,14 @@ void draw_quads(ID3D11DeviceContext& dc, const glm::uvec2 target_size,
                                    .right = {quad.right, 0.0f},
                                    .up = {quad.up, 0.0f},
                                    .uv = quad.uv,
-                                   .mode = {quad.backing ? 1.0f : 0.0f,
+                                   .mode = {quad.marker ? 2.0f : (quad.backing ? 1.0f : 0.0f),
                                             quad.blended ? 1.0f : 0.0f,
-                                            quad.solid ? 1.0f : 0.0f, 0.0f},
+                                            quad.solid || quad.marker ? 1.0f : 0.0f,
+                                            quad.opacity},
                                    .color = quad.color};
 
-         dc.OMSetBlendState(quad.blended || quad.solid ? resources.premultiplied
-                                                       : resources.opaque,
+         dc.OMSetBlendState(quad.blended || quad.solid || quad.marker ? resources.premultiplied
+                                                                      : resources.opaque,
                             nullptr, 0xffffffff);
 
          D3D11_MAPPED_SUBRESOURCE mapped{};

@@ -21,7 +21,9 @@ struct Hud_quad {
    bool backing;
    bool blended = false;
    bool solid = false;
+   bool marker = false; // translucent glowing ring, using `color`
    glm::vec4 color{};
+   float opacity = 1.0f; // multiplies the sampled HUD (1 = unchanged)
 };
 
 // World-space quads into both halves of the side-by-side target (left eye left), with

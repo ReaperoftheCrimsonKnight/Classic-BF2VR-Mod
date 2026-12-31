@@ -58,11 +58,19 @@ extern "C" BOOL WINAPI GetCursorPos_hook(LPPOINT lpPoint)
 
    if (!pointer || !window || !lpPoint) return GetCursorPos(lpPoint);
 
+   // The game hit-tests in its UI pixels. The window can be the desktop size while the
+   // interface is 800x600, so the client rect is the wrong scale.
+   const glm::uvec2 screen = vr::game_screen_size();
    RECT client{};
    GetClientRect(window, &client);
 
-   POINT point{static_cast<LONG>(pointer->x * static_cast<float>(client.right - 1) + 0.5f),
-               static_cast<LONG>(pointer->y * static_cast<float>(client.bottom - 1) + 0.5f)};
+   const float width = screen.x > 0 ? static_cast<float>(screen.x)
+                                    : static_cast<float>(client.right);
+   const float height = screen.y > 0 ? static_cast<float>(screen.y)
+                                     : static_cast<float>(client.bottom);
+
+   POINT point{static_cast<LONG>(pointer->x * (width - 1.0f) + 0.5f),
+               static_cast<LONG>(pointer->y * (height - 1.0f) + 0.5f)};
    ClientToScreen(window, &point);
 
    if (!logged_get_cursor_pos.test_and_set()) {

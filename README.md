@@ -43,10 +43,10 @@ Controls screen still works.
 | Left stick | Move |
 | Left stick click | Sprint (until the stick is let go; can be set to "hold") |
 | Right stick left / right | Snap turn (smooth turn in the VR panel) |
-| Right stick up / down | Next primary / secondary weapon; with the scope up: change scope zoom |
+| Right stick up / down | Jump / unassigned (this fork); with the scope up: change scope zoom. See `FORK_NOTES.md` |
 | Right stick click | Crouch (crouch while strafing to roll) |
 | A | Reload; hold 0.5 s: lock target |
-| B | Jump |
+| B | Unassigned (this fork; upstream classic used Jump) |
 | X | Use / enter vehicle / change class at a command post; Enter in menus |
 | Y | Pause; hold 0.5 s in a match: VR settings panel |
 | Left menu button (≡) | Squad command |
@@ -57,6 +57,9 @@ Controls screen still works.
 | Fast jab or swing with the gun | Melee hit (weapon bash) |
 | Crouch in your room | Soldier crouches (standing mode) |
 | Free hand's grip at the weapon | Swap the weapon to that hand |
+| Free hand at the hip + grip | Next secondary weapon |
+| Free hand over the shoulder + grip | Next primary weapon |
+| Free hand grab near the gun, pull down / back | Reload |
 
 ### Vehicles and starfighters
 

@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <Windows.h>
 
@@ -47,7 +48,7 @@ struct Entry {
    int* choice = nullptr;
 };
 
-auto entries() noexcept -> std::array<Entry, 75>
+auto entries() noexcept -> std::vector<Entry>
 {
    Settings& s = current_settings;
 
@@ -83,6 +84,14 @@ auto entries() noexcept -> std::array<Entry, 75>
            Entry{"hud_size", &s.hud_size},
            Entry{"head_hud", nullptr, &s.head_hud},
            Entry{"wrist_hud", nullptr, &s.wrist_hud},
+           Entry{"head_hud_visor", nullptr, &s.head_hud_visor},
+           Entry{"head_hud_visor_wrap", &s.head_hud_visor_wrap},
+           Entry{"head_hud_visor_distance", &s.head_hud_visor_distance},
+           Entry{"head_hud_visor_opacity", &s.head_hud_visor_opacity},
+           Entry{"head_hud_visor_tint", &s.head_hud_visor_tint},
+           Entry{"head_hud_visor_frame", nullptr, &s.head_hud_visor_frame},
+           Entry{"screen_width", &s.screen_width},
+           Entry{"screen_distance", &s.screen_distance},
            Entry{"show_left_arm", nullptr, &s.show_left_arm},
            Entry{"show_right_arm", nullptr, &s.show_right_arm},
            Entry{"hand_smoothing", &s.hand_smoothing},
@@ -102,7 +111,29 @@ auto entries() noexcept -> std::array<Entry, 75>
            Entry{"droideka_eye_height", &s.droideka_eye_height},
            Entry{"droideka_eye_forward", &s.droideka_eye_forward},
            Entry{"droideka_hide_radius", &s.droideka_hide_radius},
+           Entry{"droideka_roll_on_sprint", nullptr, &s.droideka_roll_on_sprint},
            Entry{"gesture_throw", nullptr, &s.gesture_throw},
+           Entry{"gesture_weapon_switch", nullptr, &s.gesture_weapon_switch},
+           Entry{"gesture_hip_radius", &s.gesture_hip_radius},
+           Entry{"gesture_shoulder_radius", &s.gesture_shoulder_radius},
+           Entry{"gesture_switch_cooldown", &s.gesture_switch_cooldown},
+           Entry{"gesture_show_zones", nullptr, &s.gesture_show_zones},
+           Entry{"gesture_reload", nullptr, &s.gesture_reload},
+           Entry{"gesture_reload_distance", &s.gesture_reload_distance},
+           Entry{"gesture_reload_near", &s.gesture_reload_near},
+           Entry{"bind_fire", nullptr, nullptr, &s.bind_fire},
+           Entry{"bind_secondary_fire", nullptr, nullptr, &s.bind_secondary_fire},
+           Entry{"bind_reload", nullptr, nullptr, &s.bind_reload},
+           Entry{"bind_jump", nullptr, nullptr, &s.bind_jump},
+           Entry{"bind_use", nullptr, nullptr, &s.bind_use},
+           Entry{"bind_crouch", nullptr, nullptr, &s.bind_crouch},
+           Entry{"bind_sprint", nullptr, nullptr, &s.bind_sprint},
+           Entry{"bind_pause", nullptr, nullptr, &s.bind_pause},
+           Entry{"bind_squad", nullptr, nullptr, &s.bind_squad},
+           Entry{"bind_next_primary", nullptr, nullptr, &s.bind_next_primary},
+           Entry{"bind_next_secondary", nullptr, nullptr, &s.bind_next_secondary},
+           Entry{"bind_zoom", nullptr, nullptr, &s.bind_zoom},
+           Entry{"bind_lock", nullptr, nullptr, &s.bind_lock},
            Entry{"reload_bar_crosshair", nullptr, &s.reload_bar_crosshair},
            Entry{"reload_bar_wrist", nullptr, &s.reload_bar_wrist},
            Entry{"shake_cooling", &s.shake_cooling},
@@ -151,7 +182,13 @@ void clamp_settings() noexcept
    s.scope_zoom = s.scope_zooms[s.scope_zoom_mode];
    s.scope_size = std::clamp(s.scope_size, 0.05f, 0.25f);
    s.scope_height = std::clamp(s.scope_height, -0.05f, 0.3f);
-   s.hud_size = std::clamp(s.hud_size, 0.4f, 1.2f);
+   s.hud_size = std::clamp(s.hud_size, 0.4f, 2.0f);
+   s.screen_width = std::clamp(s.screen_width, 1.2f, 5.0f);
+   s.screen_distance = std::clamp(s.screen_distance, 0.8f, 3.5f);
+   s.head_hud_visor_wrap = std::clamp(s.head_hud_visor_wrap, 25.0f, 110.0f);
+   s.head_hud_visor_distance = std::clamp(s.head_hud_visor_distance, 0.70f, 1.40f);
+   s.head_hud_visor_opacity = std::clamp(s.head_hud_visor_opacity, 0.40f, 1.00f);
+   s.head_hud_visor_tint = std::clamp(s.head_hud_visor_tint, 0.0f, 0.50f);
    s.hand_smoothing = std::clamp(s.hand_smoothing, 0.0f, 1.0f);
    s.turret_eye_right = std::clamp(s.turret_eye_right, -1.0f, 1.0f);
    s.turret_eye_up = std::clamp(s.turret_eye_up, -1.0f, 1.0f);
@@ -181,6 +218,19 @@ void clamp_settings() noexcept
    s.bash_damage = std::clamp(s.bash_damage, 0.0f, 1000.0f);
    s.bash_push = std::clamp(s.bash_push, 0.0f, 12.0f);
    s.render_scale_percent = std::clamp(s.render_scale_percent, 40.0f, 150.0f);
+   s.gesture_hip_radius = std::clamp(s.gesture_hip_radius, 0.10f, 0.55f);
+   s.gesture_shoulder_radius = std::clamp(s.gesture_shoulder_radius, 0.10f, 0.55f);
+   s.gesture_switch_cooldown = std::clamp(s.gesture_switch_cooldown, 0.20f, 1.50f);
+   s.gesture_reload_distance = std::clamp(s.gesture_reload_distance, 0.06f, 0.30f);
+   s.gesture_reload_near = std::clamp(s.gesture_reload_near, 0.10f, 0.40f);
+
+   const int last_input = static_cast<int>(Vr_input::count) - 1;
+
+   for (int bind = 0; bind < static_cast<int>(Vr_bind::count); ++bind) {
+      const auto which = static_cast<Vr_bind>(bind);
+
+      set_binding(s, which, std::clamp(binding_of(s, which), 0, last_input));
+   }
 }
 
 // An older line's hand mode (with `n` parts: 0 nothing, 1..n part mode alone, n+1..2n-1
@@ -336,6 +386,200 @@ bool slider(const char* label, float& value, const float min, const float max,
 auto settings() noexcept -> Settings&
 {
    return current_settings;
+}
+
+void apply_fork_bindings(Settings& s) noexcept
+{
+   s.bind_fire = static_cast<int>(Vr_input::weapon_trigger);
+   s.bind_secondary_fire = static_cast<int>(Vr_input::off_trigger);
+   s.bind_reload = static_cast<int>(Vr_input::a);
+   s.bind_jump = static_cast<int>(Vr_input::turn_stick_up);
+   s.bind_use = static_cast<int>(Vr_input::x);
+   s.bind_crouch = static_cast<int>(Vr_input::turn_stick_click);
+   s.bind_sprint = static_cast<int>(Vr_input::move_stick_click);
+   s.bind_pause = static_cast<int>(Vr_input::y);
+   s.bind_squad = static_cast<int>(Vr_input::menu);
+   s.bind_next_primary = static_cast<int>(Vr_input::none);
+   s.bind_next_secondary = static_cast<int>(Vr_input::none);
+   s.bind_zoom = static_cast<int>(Vr_input::weapon_grip);
+   s.bind_lock = static_cast<int>(Vr_input::none);
+}
+
+void apply_classic_bindings(Settings& s) noexcept
+{
+   apply_fork_bindings(s);
+   s.bind_jump = static_cast<int>(Vr_input::b);
+   s.bind_next_primary = static_cast<int>(Vr_input::turn_stick_up);
+   s.bind_next_secondary = static_cast<int>(Vr_input::turn_stick_down);
+}
+
+auto vr_input_name(const int input) noexcept -> const char*
+{
+   switch (static_cast<Vr_input>(input)) {
+   case Vr_input::none:
+      return "Unassigned";
+   case Vr_input::a:
+      return "A";
+   case Vr_input::b:
+      return "B";
+   case Vr_input::x:
+      return "X";
+   case Vr_input::y:
+      return "Y";
+   case Vr_input::weapon_trigger:
+      return "Weapon trigger";
+   case Vr_input::off_trigger:
+      return "Off-hand trigger";
+   case Vr_input::weapon_grip:
+      return "Weapon grip";
+   case Vr_input::off_grip:
+      return "Off-hand grip";
+   case Vr_input::move_stick_click:
+      return "Move stick click";
+   case Vr_input::turn_stick_click:
+      return "Turn stick click";
+   case Vr_input::menu:
+      return "Menu (squad)";
+   case Vr_input::turn_stick_up:
+      return "Turn stick up";
+   case Vr_input::turn_stick_down:
+      return "Turn stick down";
+   case Vr_input::turn_stick_left:
+      return "Turn stick left";
+   case Vr_input::turn_stick_right:
+      return "Turn stick right";
+   case Vr_input::move_stick_up:
+      return "Move stick up";
+   case Vr_input::move_stick_down:
+      return "Move stick down";
+   case Vr_input::move_stick_left:
+      return "Move stick left";
+   case Vr_input::move_stick_right:
+      return "Move stick right";
+   case Vr_input::count:
+      break;
+   }
+
+   return "Unassigned";
+}
+
+auto vr_bind_name(const int bind) noexcept -> const char*
+{
+   switch (static_cast<Vr_bind>(bind)) {
+   case Vr_bind::fire:
+      return "Fire";
+   case Vr_bind::secondary_fire:
+      return "Secondary fire";
+   case Vr_bind::reload:
+      return "Reload";
+   case Vr_bind::jump:
+      return "Jump";
+   case Vr_bind::use:
+      return "Use / enter";
+   case Vr_bind::crouch:
+      return "Crouch";
+   case Vr_bind::sprint:
+      return "Sprint";
+   case Vr_bind::pause:
+      return "Pause";
+   case Vr_bind::squad:
+      return "Squad command";
+   case Vr_bind::next_primary:
+      return "Next primary";
+   case Vr_bind::next_secondary:
+      return "Next secondary";
+   case Vr_bind::zoom:
+      return "Zoom / scope";
+   case Vr_bind::lock:
+      return "Lock target";
+   case Vr_bind::count:
+      break;
+   }
+
+   return "";
+}
+
+auto binding_of(const Settings& s, const Vr_bind bind) noexcept -> int
+{
+   switch (bind) {
+   case Vr_bind::fire:
+      return s.bind_fire;
+   case Vr_bind::secondary_fire:
+      return s.bind_secondary_fire;
+   case Vr_bind::reload:
+      return s.bind_reload;
+   case Vr_bind::jump:
+      return s.bind_jump;
+   case Vr_bind::use:
+      return s.bind_use;
+   case Vr_bind::crouch:
+      return s.bind_crouch;
+   case Vr_bind::sprint:
+      return s.bind_sprint;
+   case Vr_bind::pause:
+      return s.bind_pause;
+   case Vr_bind::squad:
+      return s.bind_squad;
+   case Vr_bind::next_primary:
+      return s.bind_next_primary;
+   case Vr_bind::next_secondary:
+      return s.bind_next_secondary;
+   case Vr_bind::zoom:
+      return s.bind_zoom;
+   case Vr_bind::lock:
+      return s.bind_lock;
+   case Vr_bind::count:
+      break;
+   }
+
+   return 0;
+}
+
+void set_binding(Settings& s, const Vr_bind bind, const int input) noexcept
+{
+   switch (bind) {
+   case Vr_bind::fire:
+      s.bind_fire = input;
+      break;
+   case Vr_bind::secondary_fire:
+      s.bind_secondary_fire = input;
+      break;
+   case Vr_bind::reload:
+      s.bind_reload = input;
+      break;
+   case Vr_bind::jump:
+      s.bind_jump = input;
+      break;
+   case Vr_bind::use:
+      s.bind_use = input;
+      break;
+   case Vr_bind::crouch:
+      s.bind_crouch = input;
+      break;
+   case Vr_bind::sprint:
+      s.bind_sprint = input;
+      break;
+   case Vr_bind::pause:
+      s.bind_pause = input;
+      break;
+   case Vr_bind::squad:
+      s.bind_squad = input;
+      break;
+   case Vr_bind::next_primary:
+      s.bind_next_primary = input;
+      break;
+   case Vr_bind::next_secondary:
+      s.bind_next_secondary = input;
+      break;
+   case Vr_bind::zoom:
+      s.bind_zoom = input;
+      break;
+   case Vr_bind::lock:
+      s.bind_lock = input;
+      break;
+   case Vr_bind::count:
+      break;
+   }
 }
 
 void load_settings() noexcept
@@ -645,6 +889,90 @@ auto draw_panel(ID3D11Device& device, ID3D11DeviceContext& dc, ID3D11RenderTarge
          }
       }
 
+      if (ImGui::CollapsingHeader("Controls", ImGuiTreeNodeFlags_DefaultOpen)) {
+         ImGui::TextWrapped("Pick which controller input does each game control. "
+                            "Turn stick left / right still turn. While the scope is "
+                            "up, turn stick up / down still change zoom. Hold Y in a "
+                            "match still opens this panel. In vehicles the classic "
+                            "physical buttons stay in charge so steering is unchanged.");
+
+         for (int bind = 0; bind < static_cast<int>(Vr_bind::count); ++bind) {
+            const auto which = static_cast<Vr_bind>(bind);
+            int input = binding_of(s, which);
+
+            ImGui::PushID(bind);
+
+            if (ImGui::BeginCombo(vr_bind_name(bind), vr_input_name(input))) {
+               for (int choice = 0; choice < static_cast<int>(Vr_input::count); ++choice) {
+                  const bool selected = choice == input;
+
+                  if (ImGui::Selectable(vr_input_name(choice), selected)) {
+                     set_binding(s, which, choice);
+                     changed = true;
+                  }
+
+                  if (selected) ImGui::SetItemDefaultFocus();
+               }
+
+               ImGui::EndCombo();
+            }
+
+            ImGui::PopID();
+         }
+
+         if (ImGui::Button("Reset to default")) {
+            apply_fork_bindings(s);
+            changed = true;
+         }
+
+         ImGui::SameLine();
+
+         if (ImGui::Button("Upstream classic")) {
+            apply_classic_bindings(s);
+            changed = true;
+         }
+
+         changed |= ImGui::Checkbox("Droideka roll / deploy uses the sprint input",
+                                    &s.droideka_roll_on_sprint);
+         ImGui::TextWrapped("On a droideka, the sprint input also rolls up or deploys. "
+                            "The turn stick click still rolls while the droideka is "
+                            "using vehicle controls. Other vehicles are unchanged.");
+      }
+
+      if (ImGui::CollapsingHeader("Gestures", ImGuiTreeNodeFlags_DefaultOpen)) {
+         changed |= ImGui::Checkbox("Throw grenades with the off-hand swing",
+                                    &s.gesture_throw);
+         changed |= ImGui::Checkbox("Switch weapons with grip at hip / shoulder",
+                                    &s.gesture_weapon_switch);
+
+         if (s.gesture_weapon_switch) {
+            ImGui::TextWrapped("Free hand below the chest and out to either hip + "
+                               "grip: next secondary. Free hand behind the head at "
+                               "shoulder height + grip: next primary. Looking down "
+                               "does not move the zones. The gun hand's grip stays "
+                               "the scope.");
+            changed |= slider("Hip zone", s.gesture_hip_radius, 0.10f, 0.55f, "%.2f m");
+            changed |= slider("Shoulder zone", s.gesture_shoulder_radius, 0.10f, 0.55f,
+                              "%.2f m");
+            changed |= slider("Switch cooldown", s.gesture_switch_cooldown, 0.20f, 1.50f,
+                              "%.2f s");
+            changed |= ImGui::Checkbox("Show weapon-switch zones", &s.gesture_show_zones);
+         }
+
+         changed |= ImGui::Checkbox("Reload by pulling the free hand near the gun",
+                                    &s.gesture_reload);
+
+         if (s.gesture_reload) {
+            ImGui::TextWrapped("Grab near the gun with the free hand's grip and pull "
+                               "down or back. The reload button still works. Two-hand "
+                               "hold stays still; a pull is the reload.");
+            changed |= slider("Reload pull", s.gesture_reload_distance, 0.06f, 0.30f,
+                              "%.2f m");
+            changed |= slider("Reload grab range", s.gesture_reload_near, 0.10f, 0.40f,
+                              "%.2f m");
+         }
+      }
+
       if (ImGui::CollapsingHeader("Weapons", ImGuiTreeNodeFlags_DefaultOpen)) {
          changed |= slider("Controller smoothing", s.hand_smoothing, 0.0f, 1.0f, "%.2f");
          changed |= ImGui::Checkbox("Shots leave the gun's muzzle", &s.fire_from_muzzle);
@@ -660,7 +988,6 @@ auto draw_panel(ID3D11Device& device, ID3D11DeviceContext& dc, ID3D11RenderTarge
          changed |= slider("Scope height", s.scope_height, -0.05f, 0.3f, "%.2f m");
          changed |= ImGui::Checkbox("Lock scope rotation (turns with the controller)",
                                     &s.scope_locked);
-         changed |= ImGui::Checkbox("Throw grenades with the left hand's swing", &s.gesture_throw);
          changed |= ImGui::Checkbox("Crosshair", &s.crosshair_shown);
          changed |= ImGui::Checkbox("Steady crosshair (no recoil, reload or step sway)", &s.crosshair_steady);
          changed |= slider("Crosshair distance", s.crosshair_distance, 1.0f, 50.0f, "%.1f m");
@@ -716,7 +1043,31 @@ auto draw_panel(ID3D11Device& device, ID3D11DeviceContext& dc, ID3D11RenderTarge
          changed |= ImGui::Checkbox("Draw HUD on the wrists", &s.wrist_hud);
          changed |= ImGui::Checkbox("Draw HUD on the head", &s.head_hud);
 
-         if (s.head_hud) changed |= slider("HUD size", s.hud_size, 0.4f, 1.2f, "%.2f");
+         if (s.head_hud) {
+            changed |= slider("HUD size", s.hud_size, 0.4f, 2.0f, "%.2f");
+            changed |= ImGui::Checkbox("Helmet visor (curved head HUD)", &s.head_hud_visor);
+
+            if (s.head_hud_visor) {
+               ImGui::TextWrapped("The head HUD wraps like a clone visor and keeps the "
+                                  "flat HUD's proportions. Wrap only changes the curve. "
+                                  "Distance stays near a metre so the eyes can focus. "
+                                  "Turn visor off for the flat panel.");
+               changed |= slider("Visor wrap", s.head_hud_visor_wrap, 25.0f, 110.0f,
+                                 "%.0f deg");
+               changed |= slider("Visor distance", s.head_hud_visor_distance, 0.70f, 1.40f,
+                                 "%.2f m");
+               changed |= slider("Visor opacity", s.head_hud_visor_opacity, 0.40f, 1.00f,
+                                 "%.2f");
+               changed |= slider("Visor tint", s.head_hud_visor_tint, 0.0f, 0.50f, "%.2f");
+               changed |= ImGui::Checkbox("Visor edge frame", &s.head_hud_visor_frame);
+            }
+         }
+
+         changed |= slider("Menu screen width", s.screen_width, 1.2f, 5.0f, "%.2f m");
+         changed |= slider("Menu screen distance", s.screen_distance, 0.8f, 3.5f, "%.2f m");
+         ImGui::TextWrapped("Menus sit on a virtual screen. Larger and closer makes the "
+                            "text easier to read. In a match, HUD size also scales "
+                            "objective and message text on the head HUD.");
       }
 
       if (ImGui::CollapsingHeader("Turret")) {

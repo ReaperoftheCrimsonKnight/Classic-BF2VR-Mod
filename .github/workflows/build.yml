@@ -1,0 +1,67 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - name: Check out the mod
+        uses: actions/checkout@v4
+
+      - name: Confirm Visual Studio 2022, v143 and Windows SDK 10.0.26100
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -latest -property installationPath
+          if (-not $vs) { throw 'Visual Studio 2022 with the C++ workload was not found.' }
+          Write-Host "Visual Studio: $vs"
+          $sdk = 'C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0'
+          if (-not (Test-Path $sdk)) { throw "Windows SDK 10.0.26100 was not found at $sdk" }
+          Write-Host "Windows SDK 10.0.26100 found."
+
+      - name: Check out and bootstrap the pinned vcpkg
+        shell: pwsh
+        run: |
+          git clone https://github.com/microsoft/vcpkg C:\vcpkg
+          git -C C:\vcpkg checkout 501e463505cdd76b425e145208dc815d99443c69
+          C:\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+          if (-not (Test-Path C:\vcpkg\vcpkg.exe)) { throw 'vcpkg bootstrap failed.' }
+          # MSBuild only installs the manifest after vcpkg is integrated.
+          C:\vcpkg\vcpkg.exe integrate install
+
+      - name: Cache vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\vcpkg\installed
+            C:\vcpkg\packages
+            ${{ github.workspace }}\vcpkg-bincache
+          key: vcpkg-${{ runner.os }}-x86-windows-static-501e463505cdd76b425e145208dc815d99443c69-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg-overlay/**') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-x86-windows-static-501e463505cdd76b425e145208dc815d99443c69-
+
+      - name: Build d3d9.dll
+        shell: pwsh
+        env:
+          VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\vcpkg-bincache,readwrite
+        run: |
+          New-Item -ItemType Directory -Force -Path "${{ github.workspace }}\vcpkg-bincache" | Out-Null
+          $env:VCPKG_ROOT = 'C:\vcpkg'
+          # Install Win32 static deps first so a missing MSBuild hook still has headers.
+          C:\vcpkg\vcpkg.exe install --triplet x86-windows-static
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg install failed.' }
+          .\scripts\build.ps1 -VcpkgRoot C:\vcpkg
+          if (-not (Test-Path bin\Release\d3d9.dll)) { throw 'bin\Release\d3d9.dll was not produced.' }
+          Get-Item bin\Release\d3d9.dll | Format-List Name, Length, LastWriteTime
+
+      - name: Upload d3d9.dll
+        uses: actions/upload-artifact@v4
+        with:
+          name: d3d9-dll
+          path: bin\Release\d3d9.dll
+          if-no-files-found: error

@@ -40,9 +40,7 @@ namespace sp::vr {
 
 namespace {
 
-// Distance and width of the virtual screen (menus, loading), in metres.
-constexpr float screen_distance = 2.0f;
-constexpr float screen_width = 2.4f;
+// Defaults for the virtual screen live in Settings (screen_width, screen_distance).
 
 // Fraction of the runtime's recommended per-eye resolution to render at (settings).
 constexpr float min_render_scale = 0.4f;
@@ -100,6 +98,23 @@ constexpr std::uint32_t throw_hold_frames = 8; // the camera stays on the throw 
 // Secondary fire is held through the game's wind-up of the throw (cut short, see
 // melee::hurry_grenade_throw), at most this long: the longest wind-up the game has.
 constexpr float throw_max_hold_seconds = 0.9f;
+
+// Weapon-switch gestures use a yaw-only body frame (looking down does not move the
+// zones). Hip is anything below the chest and out to a side; shoulder is behind the
+// head at about shoulder height. Heights scale with the current head height.
+constexpr float switch_chest_fraction = 0.22f; // chest this far below the eyes
+constexpr float switch_hip_reach = 0.95f;      // metres from the head
+constexpr float switch_shoulder_reach = 0.80f;
+constexpr float switch_side_min = 0.07f;       // metres off the midline
+constexpr float switch_haptic_amplitude = 0.45f;
+constexpr float switch_haptic_seconds = 0.05f;
+
+// Reload gesture: grab near the gun, then pull this much of the threshold before the
+// two-hand hold is allowed to start (a still grab is two-hand, a pull is reload).
+constexpr float reload_pull_arm = 0.35f; // fraction of the pull threshold
+constexpr float reload_haptic_amplitude = 0.5f;
+constexpr float reload_haptic_seconds = 0.05f;
+constexpr float reload_gesture_cooldown = 0.40f;
 
 // Hand swap: the hands' grip poses this close are together (apart again past the second
 // distance), and buzz lightly while they are.
@@ -996,6 +1011,7 @@ struct State {
    bool cursor_checked = false;
    std::int32_t* cursor_position = nullptr;      // x, y
    const std::int32_t* cursor_limits = nullptr; // max x, max y
+   bool cursor_limits_logged = false;
 
    // The gameplay camera whose field of view was last widened, and the game's own then
    // (put back when the menu screen comes up: the death camera keeps the camera).
@@ -1058,6 +1074,7 @@ struct State {
    // Frames since the player last controlled an entity (soldier, vehicle, turret).
    std::uint32_t frames_without_player = 0;
    std::uint32_t frames_with_screen = 0; // see menu_after_frames_with_screen
+   std::uint32_t frames_without_menu_camera = 0;
    std::uint32_t weapon_gaps_logged = 0;
    std::uint32_t weapon_pass_draws = 0; // this frame, eye 0
    bool weapon_draws_log_pending = true; // log the next weapon pass draw by draw
@@ -1266,6 +1283,7 @@ struct State {
    bool screen_shown = false; // the last submitted frame went to the virtual screen
    glm::vec2 screen_size{};   // metres
    glm::uvec2 window_size{};
+   glm::uvec2 game_screen_size{};
    bool pointer_valid = false;
    glm::vec2 pointer_uv{}; // 0..1 across the screen from the top-left
    bool pointer_homed = false;
@@ -1336,6 +1354,18 @@ struct State {
    float hands_together_buzz_due = 0.0f;
    bool swap_grip_down = false;
    float swap_press_age = 1e9f;
+
+   // Weapon-switch and reload gestures (free hand).
+   bool switch_grip_down = false;
+   float switch_cooldown = 0.0f;
+   bool reload_gesture_grip = false;
+   bool reload_gesture_armed = false;
+   bool reload_gesture_pulled = false;
+   glm::vec3 reload_gesture_hand{};
+   glm::vec3 reload_gesture_gun{};
+   float reload_gesture_cooldown = 0.0f;
+   bool reload_suppress_two_hand = false;
+   bool pause_bind_down = false;
 
    // Saber rotation (update_saber_rotation), per hand (0 the weapon's, right; 1 the left,
    // dual sabers): the saber's rotation relative to its hand's grip pose, and while that
@@ -5192,7 +5222,7 @@ void place_screen() noexcept
 
    const auto [head, forward] = head_tracking();
    const glm::vec3 right = glm::cross(forward, glm::vec3{0.0f, 1.0f, 0.0f});
-   const glm::vec3 center = head + forward * screen_distance;
+   const glm::vec3 center = head + forward * settings().screen_distance;
 
    state.screen_pose = {yaw_rotation(forward), {center.x, center.y, center.z}};
    state.screen_place_pending = false;
@@ -5200,7 +5230,8 @@ void place_screen() noexcept
    state.panel_size_m = 0.9f;
 
    const glm::vec3 panel_center =
-      head + forward * 1.3f + right * (screen_width * 0.5f + 0.1f + panel_size().x * 0.5f);
+      head + forward * 1.3f +
+      right * (settings().screen_width * 0.5f + 0.1f + panel_size().x * 0.5f);
    const glm::vec3 to_panel = horizontal(panel_center - head);
 
    state.panel_pose = {yaw_rotation(to_panel != glm::vec3{} ? to_panel : forward),
@@ -5292,14 +5323,18 @@ void update_menu_pointer() noexcept
 
       if (state.screen_shown && !state.panel_hit && !state.vehicle_controls &&
           state.screen_size.x > 0.0f) {
-         if (const auto uv = ray_on_quad(state.screen_pose, state.screen_size, origin, direction)) {
-            state.pointer_uv = glm::clamp(*uv, 0.0f, 1.0f);
+         if (const auto uv = ray_on_quad(state.screen_pose, state.screen_size, origin, direction);
+             uv && uv->x >= 0.0f && uv->x <= 1.0f && uv->y >= 0.0f && uv->y <= 1.0f) {
+            state.pointer_uv = *uv;
             state.pointer_valid = true;
          }
       }
    }
 
-   if (!state.pointer_valid || state.window_size.x == 0) {
+   const glm::uvec2 screen_px = state.game_screen_size.x > 0 ? state.game_screen_size
+                                                            : state.window_size;
+
+   if (!state.pointer_valid || screen_px.x == 0) {
       state.pointer_homed = false;
 
       return;
@@ -5311,15 +5346,32 @@ void update_menu_pointer() noexcept
    }
 
    if (game_cursor_ready()) {
-      state.cursor_position[0] = static_cast<std::int32_t>(
-         state.pointer_uv.x * static_cast<float>(state.cursor_limits[0]) + 0.5f);
-      state.cursor_position[1] = static_cast<std::int32_t>(
-         state.pointer_uv.y * static_cast<float>(state.cursor_limits[1]) + 0.5f);
+      // The game hit-tests in its own UI pixels, not the desktop or the stereo buffer.
+      // UV is across the menu image we show.
+      float limit_x = static_cast<float>(state.cursor_limits[0]);
+      float limit_y = static_cast<float>(state.cursor_limits[1]);
+
+      if (limit_x < 1.0f || limit_y < 1.0f) {
+         limit_x = static_cast<float>(screen_px.x);
+         limit_y = static_cast<float>(screen_px.y);
+      }
+
+      if (!std::exchange(state.cursor_limits_logged, true)) {
+         log_fmt(Log_level::info,
+                 "VR: menu cursor limits {}x{}, game screen {}x{}, window {}x{}.",
+                 state.cursor_limits[0], state.cursor_limits[1], state.game_screen_size.x,
+                 state.game_screen_size.y, state.window_size.x, state.window_size.y);
+      }
+
+      state.cursor_position[0] =
+         static_cast<std::int32_t>(state.pointer_uv.x * limit_x + 0.5f);
+      state.cursor_position[1] =
+         static_cast<std::int32_t>(state.pointer_uv.y * limit_y + 0.5f);
 
       return;
    }
 
-   const glm::vec2 window{state.window_size};
+   const glm::vec2 window{screen_px};
    const glm::vec2 target = state.pointer_uv * window;
 
    if (!state.pointer_homed) {
@@ -6569,6 +6621,216 @@ private:
    bool swapped;
 };
 
+auto head_tracking_position() noexcept -> glm::vec3
+{
+   return (to_vec3(state.views[0].pose.position) + to_vec3(state.views[1].pose.position)) *
+          0.5f;
+}
+
+// Yaw-only body frame: +X right, +Y up, -Z forward. Looking down does not tilt it.
+void body_yaw_axes(glm::vec3& right, glm::vec3& forward) noexcept
+{
+   forward = horizontal(rotate(state.views[0].pose.orientation, {0.0f, 0.0f, -1.0f}));
+   right = horizontal(rotate(state.views[0].pose.orientation, {1.0f, 0.0f, 0.0f}));
+
+   if (glm::length(forward) < 1e-3f) forward = {0.0f, 0.0f, -1.0f};
+   if (glm::length(right) < 1e-3f) right = {1.0f, 0.0f, 0.0f};
+}
+
+auto current_eye_height() noexcept -> float
+{
+   const float head_y = head_tracking_position().y;
+   const float floor = state.floor_valid ? state.floor_height
+                                         : head_y - settings().player_eye_height;
+
+   return std::max(head_y - floor, 0.80f);
+}
+
+struct Switch_zones {
+   bool in_hip = false;
+   bool in_shoulder = false;
+   glm::vec3 hip_left{};
+   glm::vec3 hip_right{};
+   glm::vec3 shoulder_left{};
+   glm::vec3 shoulder_right{};
+};
+
+auto classify_switch_zones(const glm::vec3 hand) noexcept -> Switch_zones
+{
+   const Settings& s = settings();
+   const glm::vec3 head = head_tracking_position();
+   glm::vec3 right{};
+   glm::vec3 forward{};
+   body_yaw_axes(right, forward);
+
+   const glm::vec3 delta = hand - head;
+   const float side = glm::dot(delta, right);
+   const float ahead = glm::dot(delta, forward);
+   const float eye_h = current_eye_height();
+   const float chest_drop =
+      std::max(0.12f, switch_chest_fraction * eye_h - (s.gesture_hip_radius - 0.32f));
+   const float hip_reach = switch_hip_reach + (s.gesture_hip_radius - 0.32f);
+   const float shoulder_reach = switch_shoulder_reach + (s.gesture_shoulder_radius - 0.28f);
+   const float shoulder_floor = head.y - 0.16f * eye_h - (s.gesture_shoulder_radius - 0.28f);
+
+   Switch_zones zones;
+   const float hip_y = head.y - std::max(0.28f, 0.42f * eye_h);
+   const float shoulder_y = head.y - 0.04f * eye_h;
+   const float hip_side = 0.16f + s.gesture_hip_radius * 0.25f;
+   const float shoulder_side = 0.14f + s.gesture_shoulder_radius * 0.25f;
+
+   zones.hip_left = head - right * hip_side + glm::vec3{0.0f, hip_y - head.y, 0.0f} -
+                    forward * 0.04f;
+   zones.hip_right = head + right * hip_side + glm::vec3{0.0f, hip_y - head.y, 0.0f} -
+                     forward * 0.04f;
+   zones.shoulder_left = head - right * shoulder_side +
+                         glm::vec3{0.0f, shoulder_y - head.y, 0.0f} - forward * 0.16f;
+   zones.shoulder_right = head + right * shoulder_side +
+                          glm::vec3{0.0f, shoulder_y - head.y, 0.0f} - forward * 0.16f;
+
+   const float reach = glm::length(delta);
+   const bool out_to_side = std::abs(side) >= switch_side_min || ahead < 0.04f;
+
+   zones.in_hip = hand.y <= head.y - chest_drop && out_to_side && reach <= hip_reach;
+   zones.in_shoulder = hand.y >= shoulder_floor && ahead <= 0.10f &&
+                       std::abs(side) >= switch_side_min * 0.5f && reach <= shoulder_reach;
+
+   return zones;
+}
+
+auto free_hand_position(bool& valid) noexcept -> glm::vec3
+{
+   if (state.left_grip_valid) {
+      valid = true;
+      return to_vec3(state.left_grip_pose.position);
+   }
+
+   valid = state.left_aim_valid;
+   return to_vec3(state.left_aim_pose.position);
+}
+
+auto weapon_hand_position(bool& valid) noexcept -> glm::vec3
+{
+   if (state.grip_valid) {
+      valid = true;
+      return to_vec3(state.grip_pose.position);
+   }
+
+   valid = state.aim_valid;
+   return to_vec3(state.aim_pose.position);
+}
+
+// Free-hand grip at the hip / over the shoulder cycles weapons. The gun hand's grip
+// stays the scope; two-hand, hand swap and a grab near the gun are left alone.
+void update_weapon_switch_gesture(const bool on_foot, const bool off_grip,
+                                  const float dt) noexcept
+{
+   const Settings& s = settings();
+   const bool pressed = off_grip && !state.switch_grip_down;
+
+   state.switch_grip_down = off_grip;
+   state.switch_cooldown = std::max(state.switch_cooldown - dt, 0.0f);
+
+   if (!pressed || !s.gesture_weapon_switch || !on_foot || state.panel_open ||
+       state.two_handed || state.hands_together || state.grenade_held ||
+       state.switch_cooldown > 0.0f || !state.views_valid) {
+      return;
+   }
+
+   bool hand_valid = false;
+   bool gun_valid = false;
+   const glm::vec3 hand = free_hand_position(hand_valid);
+   const glm::vec3 gun = weapon_hand_position(gun_valid);
+
+   if (!hand_valid) return;
+
+   if (gun_valid && glm::distance(hand, gun) < hands_near_distance) return;
+
+   const Switch_zones zones = classify_switch_zones(hand);
+
+   if (!zones.in_hip && !zones.in_shoulder) return;
+
+   // Below the chest wins if both match: a low behind-the-back grab is a hip draw.
+   const bool secondary = zones.in_hip;
+
+   tap(secondary ? control_next_secondary : control_next_primary);
+   haptic_pulse(0, switch_haptic_amplitude, switch_haptic_seconds);
+   state.switch_cooldown = s.gesture_switch_cooldown;
+
+   log_fmt(Log_level::info, "VR: weapon switch gesture, next {}.",
+           secondary ? "secondary" : "primary");
+}
+
+// Free hand grabs near the gun and pulls down or back: reload. A still grab stays the
+// two-hand hold; shake-to-cool and weapon bash use the gun hand.
+void update_reload_gesture(const bool on_foot, const bool melee_in_hand, const bool off_grip,
+                           const float dt) noexcept
+{
+   const Settings& s = settings();
+
+   state.reload_gesture_cooldown = std::max(state.reload_gesture_cooldown - dt, 0.0f);
+
+   if (!s.gesture_reload || !on_foot || melee_in_hand || state.panel_open ||
+       state.hands_together || state.grenade_held) {
+      state.reload_gesture_grip = off_grip;
+      state.reload_gesture_armed = false;
+      state.reload_gesture_pulled = false;
+      state.reload_suppress_two_hand = false;
+
+      return;
+   }
+
+   bool hand_valid = false;
+   bool gun_valid = false;
+   const glm::vec3 hand = free_hand_position(hand_valid);
+   const glm::vec3 gun = weapon_hand_position(gun_valid);
+
+   if (!off_grip) {
+      state.reload_gesture_grip = false;
+      state.reload_gesture_armed = false;
+      state.reload_gesture_pulled = false;
+      state.reload_suppress_two_hand = false;
+
+      return;
+   }
+
+   if (!state.reload_gesture_grip) {
+      state.reload_gesture_grip = true;
+      state.reload_gesture_armed =
+         hand_valid && gun_valid && glm::distance(hand, gun) <= s.gesture_reload_near;
+      state.reload_gesture_pulled = false;
+      state.reload_gesture_hand = hand;
+      state.reload_gesture_gun = gun;
+      state.reload_suppress_two_hand = false;
+
+      return;
+   }
+
+   if (!state.reload_gesture_armed || state.reload_gesture_pulled || !hand_valid ||
+       !gun_valid || !state.aim_valid) {
+      return;
+   }
+
+   const glm::vec3 moved = (hand - gun) - (state.reload_gesture_hand - state.reload_gesture_gun);
+   const glm::vec3 down = -rotate(state.aim_pose.orientation, {0.0f, 1.0f, 0.0f});
+   const glm::vec3 back = rotate(state.aim_pose.orientation, {0.0f, 0.0f, 1.0f});
+   const float pull = std::max(glm::dot(moved, down), glm::dot(moved, back));
+
+   if (pull > s.gesture_reload_distance * reload_pull_arm) {
+      state.reload_suppress_two_hand = true;
+   }
+
+   if (pull < s.gesture_reload_distance || state.reload_gesture_cooldown > 0.0f) return;
+
+   state.reload_gesture_pulled = true;
+   state.reload_suppress_two_hand = true;
+   state.reload_gesture_cooldown = reload_gesture_cooldown;
+   tap(control_reload);
+   haptic_pulse(0, reload_haptic_amplitude, reload_haptic_seconds);
+
+   log_fmt(Log_level::info, "VR: reload gesture ({:.2f} m pull).", pull);
+}
+
 void update_input() noexcept
 {
    held_input = {};
@@ -6742,6 +7004,7 @@ void update_input() noexcept
    state.panel_click = state.panel_hit && fire_down;
    fire_pressed = fire_down && !state.panel_hit &&
                   (state.menu_frame || (!melee_in_hand && !state.fire_held_from_menu));
+   // On foot, fire is recomputed from the mapped input once the sticks are read.
 
    update_hand_swap(gameplay && !vehicle, melee_in_hand, down(state.block_action),
                     down(state.two_hand_action), dt);
@@ -6773,6 +7036,82 @@ void update_input() noexcept
    state.move_amount = glm::length(move) > stick_key_threshold ? 1.0f : 0.0f;
    state.stick_moving = !vehicle && glm::length(move) > stick_key_threshold;
 
+   const glm::vec2 turn_now = gameplay ? stick(state.turn_action) : glm::vec2{};
+   const bool y_held = down(state.pause_action);
+   const bool y_owns_panel =
+      y_held && gameplay && state.panel_held >= long_press_seconds;
+
+   const auto stick_axis = [](const glm::vec2 value, const bool vertical,
+                              const float sign) {
+      if (vertical) {
+         return std::abs(value.y) > std::abs(value.x) && value.y * sign > snap_turn_trigger;
+      }
+
+      return std::abs(value.x) >= std::abs(value.y) && value.x * sign > snap_turn_trigger;
+   };
+
+   const auto mapped_down = [&](const int input) {
+      switch (static_cast<Vr_input>(input)) {
+      case Vr_input::none:
+         return false;
+      case Vr_input::a:
+         return down(state.reload_action);
+      case Vr_input::b:
+         return down(state.jump_action);
+      case Vr_input::x:
+         return down(state.class_menu_action);
+      case Vr_input::y:
+         return y_held && !y_owns_panel;
+      case Vr_input::weapon_trigger:
+         return fire_down;
+      case Vr_input::off_trigger:
+         return secondary_down;
+      case Vr_input::weapon_grip:
+         return down(state.block_action);
+      case Vr_input::off_grip:
+         return down(state.two_hand_action);
+      case Vr_input::move_stick_click:
+         return down(state.sprint_action);
+      case Vr_input::turn_stick_click:
+         return down(state.crouch_action);
+      case Vr_input::menu:
+         return down(state.squad_action);
+      case Vr_input::turn_stick_up:
+         return !state.scope_shown && stick_axis(turn_now, true, 1.0f);
+      case Vr_input::turn_stick_down:
+         return !state.scope_shown && stick_axis(turn_now, true, -1.0f);
+      case Vr_input::turn_stick_left:
+         return stick_axis(turn_now, false, -1.0f);
+      case Vr_input::turn_stick_right:
+         return stick_axis(turn_now, false, 1.0f);
+      case Vr_input::move_stick_up:
+         return stick_axis(move, true, 1.0f);
+      case Vr_input::move_stick_down:
+         return stick_axis(move, true, -1.0f);
+      case Vr_input::move_stick_left:
+         return stick_axis(move, false, -1.0f);
+      case Vr_input::move_stick_right:
+         return stick_axis(move, false, 1.0f);
+      case Vr_input::count:
+         break;
+      }
+
+      return false;
+   };
+
+   const auto bound_down = [&](const Vr_bind bind) {
+      return mapped_down(binding_of(s, bind));
+   };
+
+   if (!vehicle) {
+      const bool mapped_fire = bound_down(Vr_bind::fire);
+      const bool fire_from_weapon_trigger =
+         s.bind_fire == static_cast<int>(Vr_input::weapon_trigger);
+
+      fire_pressed = mapped_fire && !(fire_from_weapon_trigger && state.panel_hit) &&
+                     (state.menu_frame || (!melee_in_hand && !state.fire_held_from_menu));
+   }
+
    // Galactic conquest: the left stick presses W / A / S / D themselves (the galaxy
    // map's keys), in eight directions as above.
    // (The galaxy map may have no screen name: no screen and no entity is taken as it.)
@@ -6795,7 +7134,8 @@ void update_input() noexcept
 
    // Vive wands, WMR: the left pad (Vive: touched, movement) clicked up sprints, down /
    // sideways change the secondary / primary weapon, in the middle the squad command.
-   bool sprint_click = gameplay && down(state.sprint_action);
+   bool sprint_click =
+      gameplay && (vehicle ? down(state.sprint_action) : bound_down(Vr_bind::sprint));
 
    if (bound(state.left_pad_click_action)) {
       const glm::vec2 pad =
@@ -6821,6 +7161,16 @@ void update_input() noexcept
    const bool right_pad_click = right_pad && gameplay && down(state.right_pad_click_action);
    const bool right_pad_middle = right_pad_click && glm::length(right_pad_position) < 0.5f;
 
+   // On a droideka the sprint input can also roll up / deploy. That click is then the
+   // roll, not a sprint or boost. Other vehicles keep their own sprint.
+   const bool droideka = melee::player_on_droideka();
+   const bool droideka_roll =
+      droideka && s.droideka_roll_on_sprint && gameplay &&
+      s.bind_sprint != static_cast<int>(Vr_input::none) && mapped_down(s.bind_sprint);
+
+   if (droideka_roll) sprint_click = false;
+   if (droideka && s.droideka_roll_on_sprint) state.sprint_latched = false;
+
    // Sprint: a click sprints until the stick is let go (or while held, see settings).
    if (s.sprint_toggle) {
       if (sprint_click && !state.sprint_click_down) state.sprint_latched = !state.sprint_latched;
@@ -6840,25 +7190,38 @@ void update_input() noexcept
    // trick: the vehicle sets' crouch record), with the vehicle layer the view (first /
    // third person); jump (a starfighter lands / takes off), with the vehicle layer roll
    // (a starfighter's Immelmann); squad command, lock target.
-   const bool crouch_button = gameplay && down(state.crouch_action);
-   const bool droideka = melee::player_on_droideka();
+   // Vehicles keep the classic physical buttons: the turn stick steers there.
+   const bool crouch_button =
+      gameplay && (vehicle ? down(state.crouch_action) : bound_down(Vr_bind::crouch));
 
    if (crouch_button) hold(vehicle_layer ? control_view : control_crouch);
+   if (droideka_roll && !vehicle_layer) hold(control_crouch);
 
    update_body_crouch(dt, gameplay && !vehicle, move, crouch_button);
 
-   if (gameplay && down(state.jump_action)) hold(vehicle_layer ? control_roll : control_jump);
-   if (gameplay && down(state.squad_action)) hold(control_squad);
-   if (gameplay && down(state.lock_action)) hold(control_lock);
+   if (gameplay && (vehicle ? down(state.jump_action) : bound_down(Vr_bind::jump))) {
+      hold(vehicle_layer ? control_roll : control_jump);
+   }
+   if (gameplay && (vehicle ? down(state.squad_action) : bound_down(Vr_bind::squad))) {
+      hold(control_squad);
+   }
+   if (gameplay && (down(state.lock_action) || (!vehicle && bound_down(Vr_bind::lock)))) {
+      hold(control_lock);
+   }
 
-   // A reloads (a melee weapon has nothing to reload: its blade is always lit). Without a
-   // lock target button (Touch), a short press reloads and a long one locks the target.
-   const bool lock_bound = bound(state.lock_action);
+   // Reload (a melee weapon has nothing to reload: its blade is always lit). Without a
+   // dedicated lock input, a short press reloads and a long one locks the target.
+   const bool lock_bound =
+      bound(state.lock_action) || (!vehicle && s.bind_lock != static_cast<int>(Vr_input::none));
+   const bool reload_button =
+      vehicle ? down(state.reload_action) : bound_down(Vr_bind::reload);
+   const bool reload_is_stick =
+      !vehicle && s.bind_reload >= static_cast<int>(Vr_input::turn_stick_up);
 
    update_quick_reload(dt);
    update_shake_cooling(dt, gameplay && !melee_in_hand && !vehicle && !state.menu_frame);
 
-   if (gameplay && !melee_in_hand && (down(state.reload_action) || right_pad_middle)) {
+   if (gameplay && !melee_in_hand && (reload_button || right_pad_middle)) {
       if (state.reload_held < 0.0f) {
          state.reload_held = 0.0f;
          state.lock_sent = false;
@@ -6868,7 +7231,7 @@ void update_input() noexcept
          state.reload_held += dt;
       }
 
-      if (lock_bound) {
+      if (lock_bound || reload_is_stick) {
          if (!state.reload_press_taken) hold(control_reload);
       }
       else if (!state.lock_sent && state.reload_held >= long_press_seconds) {
@@ -6877,7 +7240,7 @@ void update_input() noexcept
       }
    }
    else {
-      if (state.reload_held >= 0.0f && !lock_bound && !state.lock_sent &&
+      if (state.reload_held >= 0.0f && !lock_bound && !reload_is_stick && !state.lock_sent &&
           !state.reload_press_taken) {
          tap(control_reload);
       }
@@ -6885,12 +7248,16 @@ void update_input() noexcept
       state.reload_held = -1.0f;
    }
 
-   // X: use, enter a vehicle, change class at a command post; Enter in menus.
-   if (down(state.class_menu_action)) hold(gameplay ? control_use : control_menu_accept);
+   // Use, enter a vehicle, change class at a command post; Enter in menus.
+   if (vehicle ? down(state.class_menu_action) : bound_down(Vr_bind::use)) {
+      hold(gameplay ? control_use : control_menu_accept);
+   }
 
-   // Y: pause (Esc); held in a match, the VR panel. Pressed with the vehicle layer: the
-   // map, while held.
-   const bool pause_button = down(state.pause_action);
+   // Pause (Esc); Y held in a match opens the VR panel. Pressed with the vehicle
+   // layer: the map, while held. On foot the mapped pause input pauses; Y still
+   // opens the panel on a long press.
+   const bool pause_button = vehicle ? down(state.pause_action) : y_held;
+   const bool mapped_pause = !vehicle && bound_down(Vr_bind::pause);
 
    if (!pause_button) state.map_press = false;
    else if (state.panel_held < 0.0f && vehicle_layer) state.map_press = true;
@@ -6916,14 +7283,28 @@ void update_input() noexcept
       }
    }
    else {
-      if (state.panel_held >= 0.0f && gameplay && !state.panel_toggled) tap(control_pause);
+      if (state.panel_held >= 0.0f && gameplay && !state.panel_toggled &&
+          (vehicle || s.bind_pause == static_cast<int>(Vr_input::y))) {
+         tap(control_pause);
+      }
 
       state.panel_held = -1.0f;
    }
 
+   if (s.bind_pause != static_cast<int>(Vr_input::y)) {
+      if (!gameplay && mapped_pause) hold(control_pause);
+      else if (gameplay && mapped_pause && !state.pause_bind_down) tap(control_pause);
+
+      state.pause_bind_down = mapped_pause;
+   }
+   else {
+      state.pause_bind_down = false;
+   }
+
    // With a melee weapon both grips held block (with the blade raised, vr_melee.cpp);
-   // with a gun the right grip holds the scope up.
+   // with a gun the mapped zoom input holds the scope up (the weapon grip by default).
    const bool right_grip = down(state.block_action);
+   const bool scope_held = vehicle ? right_grip : bound_down(Vr_bind::zoom);
 
    state.saber_block_grips =
       gameplay && melee_in_hand && right_grip && down(state.two_hand_action);
@@ -7036,11 +7417,9 @@ void update_input() noexcept
             if (mode >= 0 && mode <= 2) set_scope_zoom_mode(mode);
          }
       }
-      else if (upright && right_stick.y > snap_turn_trigger) {
-         hold(control_next_primary);
-      }
-      else if (upright && right_stick.y < -snap_turn_trigger) {
-         hold(control_next_secondary);
+      else {
+         if (bound_down(Vr_bind::next_primary)) hold(control_next_primary);
+         if (bound_down(Vr_bind::next_secondary)) hold(control_next_secondary);
       }
 
       if (std::abs(right_stick.y) < snap_turn_release) state.scope_zoom_latched = false;
@@ -7087,7 +7466,14 @@ void update_input() noexcept
    // camera to turn to it.
    const bool left_trigger =
       gameplay && down(state.secondary_fire_action) && !state.secondary_held_from_menu;
-   bool ability = left_trigger;
+   const bool mapped_secondary =
+      gameplay && (vehicle ? left_trigger
+                           : bound_down(Vr_bind::secondary_fire) &&
+                                !state.secondary_held_from_menu);
+   bool ability = vehicle ? left_trigger : mapped_secondary;
+
+   // Grenade throw stays on the off-hand trigger even if secondary fire is remapped.
+   if (!vehicle && grenade) ability = left_trigger;
 
    if (melee_in_hand) {
       const bool right_trigger =
@@ -7149,8 +7535,11 @@ void update_input() noexcept
    const std::optional<glm::mat3> frame =
       state.aim_valid && state.left_aim_valid ? two_hand_frame(right_hand) : std::nullopt;
 
-   const bool two_handed =
-      gameplay && !vehicle && !melee_in_hand && frame && down(state.two_hand_action);
+   update_reload_gesture(gameplay && !vehicle, melee_in_hand, down(state.two_hand_action),
+                         dt);
+
+   const bool two_handed = gameplay && !vehicle && !melee_in_hand && frame &&
+                           down(state.two_hand_action) && !state.reload_suppress_two_hand;
 
    if (two_handed) state.weapon_rotation = *frame;
 
@@ -7160,7 +7549,7 @@ void update_input() noexcept
 
    // The scope button clicked twice quickly: the next of the three zooms (a single click
    // keeps the zoom).
-   const bool scope_button = gameplay && !vehicle && right_grip && !melee_in_hand;
+   const bool scope_button = gameplay && !vehicle && scope_held && !melee_in_hand;
 
    state.scope_press_age += dt;
 
@@ -7179,7 +7568,9 @@ void update_input() noexcept
    update_scope(gameplay && !vehicle && !melee_in_hand && !melee::player_in_turret() &&
                    state.aim_valid &&
                    state.views_valid && !state.panel_open,
-                right_grip && !melee_in_hand);
+                scope_held && !melee_in_hand);
+
+   update_weapon_switch_gesture(gameplay && !vehicle, down(state.two_hand_action), dt);
 
    press_controls(controls);
 }
@@ -7522,6 +7913,55 @@ void count_frame() noexcept
    state.perf_window_frames = 0;
 }
 
+// A small bright dot on the menu image, at the point the game cursor is written.
+void draw_menu_pointer(ID3D11DeviceContext& dc, ID3D11Texture2D& frame,
+                       const glm::uvec2 size, const bool side_by_side) noexcept
+{
+   if (!state.device) return;
+
+   const View_rect rect =
+      side_by_side ? menu_view_rect(size)
+                   : View_rect{0.0f, 0.0f, static_cast<float>(size.x),
+                               static_cast<float>(size.y)};
+   const float px = rect.x + state.pointer_uv.x * rect.width;
+   const float py = rect.y + state.pointer_uv.y * rect.height;
+   const float radius = std::max(4.0f, rect.height * 0.008f);
+
+   ID3D11DeviceContext1* dc1 = nullptr;
+
+   if (FAILED(dc.QueryInterface(__uuidof(ID3D11DeviceContext1),
+                                reinterpret_cast<void**>(&dc1))) ||
+       !dc1) {
+      return;
+   }
+
+   ID3D11RenderTargetView* rtv = nullptr;
+
+   if (FAILED(state.device->CreateRenderTargetView(&frame, nullptr, &rtv)) || !rtv) {
+      dc1->Release();
+      return;
+   }
+
+   const auto fill = [&](const D3D11_RECT& box, const float color[4]) {
+      dc1->ClearView(rtv, color, &box, 1);
+   };
+
+   const auto box = [&](const float r) {
+      return D3D11_RECT{std::clamp(static_cast<LONG>(px - r), 0L, static_cast<LONG>(size.x)),
+                        std::clamp(static_cast<LONG>(py - r), 0L, static_cast<LONG>(size.y)),
+                        std::clamp(static_cast<LONG>(px + r), 0L, static_cast<LONG>(size.x)),
+                        std::clamp(static_cast<LONG>(py + r), 0L, static_cast<LONG>(size.y))};
+   };
+   const float dark[4]{0.05f, 0.05f, 0.05f, 1.0f};
+   const float bright[4]{1.0f, 0.85f, 0.15f, 1.0f};
+
+   fill(box(radius), dark);
+   fill(box(radius * 0.45f), bright);
+
+   rtv->Release();
+   dc1->Release();
+}
+
 void end_frame(ID3D11DeviceContext& dc, ID3D11Texture2D& frame, const bool side_by_side) noexcept
 {
    count_frame();
@@ -7543,6 +7983,13 @@ void end_frame(ID3D11DeviceContext& dc, ID3D11Texture2D& frame, const bool side_
 
    if (state.frame_state.shouldRender && state.local_space &&
        ensure_swapchain(desc.Width, desc.Height)) {
+      const bool menu_screen =
+         !(side_by_side && state.views_valid && state.camera_seen_this_frame);
+
+      if (menu_screen && state.pointer_valid) {
+         draw_menu_pointer(dc, frame, {desc.Width, desc.Height}, side_by_side);
+      }
+
       copy_to_swapchain(dc, frame);
 
       const glm::uvec2 size{desc.Width, desc.Height};
@@ -7586,21 +8033,24 @@ void end_frame(ID3D11DeviceContext& dc, ID3D11Texture2D& frame, const bool side_
          // Brought up in front of the head (death, menus, loading) and left there.
          if (!state.screen_shown || state.screen_place_pending) place_screen();
 
-         const int32_t width = side_by_side ? half_width : static_cast<int32_t>(desc.Width);
-
-         // A side-by-side half holds the whole game frame squeezed: keep the window's
-         // aspect.
-         const float aspect = state.window_size.x > 0
-                                 ? static_cast<float>(state.window_size.y) /
-                                      static_cast<float>(state.window_size.x)
-                                 : static_cast<float>(height) / static_cast<float>(width);
+         // The menu is drawn once into a mono rectangle at the window's aspect. Show
+         // exactly that rectangle, at the same aspect, so the frame is neither cropped
+         // nor stretched.
+         const View_rect rect =
+            side_by_side ? menu_view_rect(size)
+                         : View_rect{0.0f, 0.0f, static_cast<float>(desc.Width),
+                                     static_cast<float>(desc.Height)};
+         const float aspect = rect.width > 0.0f ? rect.height / rect.width : 0.5625f;
+         const float width_m = settings().screen_width;
 
          screen.space = state.local_space;
          screen.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
          screen.subImage.swapchain = state.swapchain;
-         screen.subImage.imageRect = {{0, 0}, {width, height}};
+         screen.subImage.imageRect = {{static_cast<int32_t>(rect.x), static_cast<int32_t>(rect.y)},
+                                      {static_cast<int32_t>(rect.width),
+                                       static_cast<int32_t>(rect.height)}};
          screen.pose = state.screen_pose;
-         screen.size = {screen_width, screen_width * aspect};
+         screen.size = {width_m, width_m * aspect};
          layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&screen);
          screen_shown = true;
          state.stat_quad_layers += 1;
@@ -8390,6 +8840,28 @@ void init_session(ID3D11Device& device) noexcept
    melee::load_tuning((module_directory() + L"bf2vr_saber.txt").c_str());
 
    log(Log_level::info, "VR: session created.");
+}
+
+bool available() noexcept
+{
+   return state.instance != XR_NULL_HANDLE;
+}
+
+void set_game_screen_size(const glm::uvec2 size) noexcept
+{
+   if (size.x == 0 || size.y == 0) return;
+
+   if (state.game_screen_size != size) {
+      log_fmt(Log_level::info, "VR: game UI screen {}x{} (window {}x{}).", size.x, size.y,
+              state.window_size.x, state.window_size.y);
+   }
+
+   state.game_screen_size = size;
+}
+
+auto game_screen_size() noexcept -> glm::uvec2
+{
+   return state.game_screen_size;
 }
 
 bool active() noexcept
@@ -9580,7 +10052,17 @@ void submit_frame(ID3D11DeviceContext& dc, ID3D11Texture2D& frame,
    const bool screen_lasts =
       state.frames_with_screen >= (was_menu ? 1u : menu_after_frames_with_screen);
 
-   state.menu_frame = state.main_camera_valid && (screen_lasts || no_weapon || no_player);
+   // A menu frame with no camera used to drop the virtual screen immediately, and the
+   // next frame put it back. Stay on the screen for a few missing-camera frames; a
+   // real world camera still leaves at once.
+   if (was_menu && !state.main_camera_valid) {
+      state.frames_without_menu_camera += 1;
+      state.menu_frame = state.frames_without_menu_camera < menu_after_frames_with_screen;
+   }
+   else {
+      state.frames_without_menu_camera = 0;
+      state.menu_frame = state.main_camera_valid && (screen_lasts || no_weapon || no_player);
+   }
 
    if (was_menu != state.menu_frame) {
       log_fmt(Log_level::info,
@@ -9626,6 +10108,33 @@ int view_count() noexcept
    return state.scope_shown && state.scope_column > 0 && stereo_frame() && !state.menu_frame
              ? 3
              : 2;
+}
+
+bool menu_showing() noexcept
+{
+   return state.menu_frame;
+}
+
+auto menu_view_rect(const glm::uvec2 target_size) noexcept -> View_rect
+{
+   const float target_w = static_cast<float>(std::max(target_size.x, 1u));
+   const float target_h = static_cast<float>(std::max(target_size.y, 1u));
+   const glm::uvec2 screen = state.game_screen_size.x > 0 && state.game_screen_size.y > 0
+                                ? state.game_screen_size
+                                : state.window_size;
+   const float aspect = screen.x > 0 && screen.y > 0
+                           ? static_cast<float>(screen.x) / static_cast<float>(screen.y)
+                           : 4.0f / 3.0f;
+
+   float width = target_h * aspect;
+   float height = target_h;
+
+   if (width > target_w) {
+      width = target_w;
+      height = target_w / aspect;
+   }
+
+   return {(target_w - width) * 0.5f, (target_h - height) * 0.5f, width, height};
 }
 
 auto eyes_size(const glm::uvec2 target_size) noexcept -> glm::uvec2
@@ -10062,6 +10571,156 @@ auto hud_piece(const glm::vec4 piece, const glm::vec3 center, const glm::vec3 ri
            .blended = true};
 }
 
+// Cylindrical visor: u across the wrap, v down the HUD. The centre sits `distance`
+// in front of the eyes; the edges come toward the periphery.
+auto visor_point(const glm::vec3 head, const glm::vec3 head_right, const glm::vec3 head_up,
+                 const glm::vec3 head_forward, const float u, const float v,
+                 const float distance, const float radius, const float wrap_rad,
+                 const float half_height) noexcept -> glm::vec3
+{
+   const float yaw = (u - 0.5f) * wrap_rad;
+
+   // Centre stays `distance` in front of the eyes; `radius` is the cylinder radius, so
+   // wrap changes the curve without changing the HUD's arc length.
+   return head + head_right * (std::sin(yaw) * radius) +
+          head_up * ((0.5f - v) * 2.0f * half_height) +
+          head_forward * (distance - radius + std::cos(yaw) * radius);
+}
+
+void add_visor_quad(const glm::vec3 p00, const glm::vec3 p10, const glm::vec3 p01,
+                    const glm::vec3 p11, const glm::vec4 uv, const float u_scale,
+                    const float opacity, std::vector<Hud_quad>& quads) noexcept
+{
+   const glm::vec3 left = (p00 + p01) * 0.5f;
+   const glm::vec3 right = (p10 + p11) * 0.5f;
+   const glm::vec3 bottom = (p00 + p10) * 0.5f;
+   const glm::vec3 top = (p01 + p11) * 0.5f;
+
+   quads.push_back({.center = (left + right) * 0.5f,
+                    .right = (right - left) * 0.5f,
+                    .up = (top - bottom) * 0.5f,
+                    .uv = {uv.x * u_scale, uv.y, uv.z * u_scale, uv.w},
+                    .backing = false,
+                    .blended = true,
+                    .opacity = opacity});
+}
+
+void add_visor_solid(const glm::vec3 p00, const glm::vec3 p10, const glm::vec3 p01,
+                     const glm::vec3 p11, const glm::vec4 color,
+                     std::vector<Hud_quad>& quads) noexcept
+{
+   const glm::vec3 left = (p00 + p01) * 0.5f;
+   const glm::vec3 right = (p10 + p11) * 0.5f;
+   const glm::vec3 bottom = (p00 + p10) * 0.5f;
+   const glm::vec3 top = (p01 + p11) * 0.5f;
+
+   quads.push_back({.center = (left + right) * 0.5f,
+                    .right = (right - left) * 0.5f,
+                    .up = (top - bottom) * 0.5f,
+                    .uv = {},
+                    .backing = false,
+                    .blended = true,
+                    .solid = true,
+                    .color = color});
+}
+
+// Tessellate one HUD rectangle onto the visor. `piece` is u0 v0 u1 v1 from the top left.
+void add_visor_piece(const glm::vec4 piece, const glm::vec3 head, const glm::vec3 head_right,
+                     const glm::vec3 head_up, const glm::vec3 head_forward,
+                     const float distance, const float radius, const float wrap_rad,
+                     const float half_height, const float u_scale, const float opacity,
+                     std::vector<Hud_quad>& quads) noexcept
+{
+   const float width = std::max(piece.z - piece.x, 0.0f);
+   const float height = std::max(piece.w - piece.y, 0.0f);
+
+   if (width < 1e-4f || height < 1e-4f) return;
+
+   const int cols = std::max(1, static_cast<int>(std::ceil(width * 16.0f)));
+   const int rows = std::max(1, static_cast<int>(std::ceil(height * 8.0f)));
+
+   for (int row = 0; row < rows; ++row) {
+      const float v0 = piece.y + height * (static_cast<float>(row) / rows);
+      const float v1 = piece.y + height * (static_cast<float>(row + 1) / rows);
+
+      for (int col = 0; col < cols; ++col) {
+         const float u0 = piece.x + width * (static_cast<float>(col) / cols);
+         const float u1 = piece.x + width * (static_cast<float>(col + 1) / cols);
+         const glm::vec3 p00 =
+            visor_point(head, head_right, head_up, head_forward, u0, v1, distance, radius,
+                        wrap_rad, half_height);
+         const glm::vec3 p10 =
+            visor_point(head, head_right, head_up, head_forward, u1, v1, distance, radius,
+                        wrap_rad, half_height);
+         const glm::vec3 p01 =
+            visor_point(head, head_right, head_up, head_forward, u0, v0, distance, radius,
+                        wrap_rad, half_height);
+         const glm::vec3 p11 =
+            visor_point(head, head_right, head_up, head_forward, u1, v0, distance, radius,
+                        wrap_rad, half_height);
+
+         add_visor_quad(p00, p10, p01, p11, {u0, v0, u1, v1}, u_scale, opacity, quads);
+      }
+   }
+}
+
+void add_visor_shell(const glm::vec3 head, const glm::vec3 head_right, const glm::vec3 head_up,
+                     const glm::vec3 head_forward, const float distance, const float radius,
+                     const float wrap_rad, const float half_height, const float tint,
+                     const bool frame,
+                     std::vector<Hud_quad>& quads) noexcept
+{
+   constexpr int cols = 16;
+   constexpr int rows = 8;
+
+   if (tint > 0.001f) {
+      const glm::vec4 glass{0.015f, 0.020f, 0.028f, tint};
+
+      for (int row = 0; row < rows; ++row) {
+         const float v0 = static_cast<float>(row) / rows;
+         const float v1 = static_cast<float>(row + 1) / rows;
+
+         for (int col = 0; col < cols; ++col) {
+            const float u0 = static_cast<float>(col) / cols;
+            const float u1 = static_cast<float>(col + 1) / cols;
+
+            add_visor_solid(
+               visor_point(head, head_right, head_up, head_forward, u0, v1, distance, radius,
+                           wrap_rad, half_height),
+               visor_point(head, head_right, head_up, head_forward, u1, v1, distance, radius,
+                           wrap_rad, half_height),
+               visor_point(head, head_right, head_up, head_forward, u0, v0, distance, radius,
+                           wrap_rad, half_height),
+               visor_point(head, head_right, head_up, head_forward, u1, v0, distance, radius,
+                           wrap_rad, half_height),
+               glass, quads);
+         }
+      }
+   }
+
+   if (!frame) return;
+
+   const glm::vec4 edge{0.18f, 0.22f, 0.26f, 0.55f};
+   const float inset = 0.018f;
+
+   const auto strip = [&](const float u0, const float v0, const float u1, const float v1) {
+      add_visor_solid(visor_point(head, head_right, head_up, head_forward, u0, v1, distance,
+                                  radius, wrap_rad, half_height),
+                      visor_point(head, head_right, head_up, head_forward, u1, v1, distance,
+                                  radius, wrap_rad, half_height),
+                      visor_point(head, head_right, head_up, head_forward, u0, v0, distance,
+                                  radius, wrap_rad, half_height),
+                      visor_point(head, head_right, head_up, head_forward, u1, v0, distance,
+                                  radius, wrap_rad, half_height),
+                      edge, quads);
+   };
+
+   strip(0.0f, 0.0f, 1.0f, inset);
+   strip(0.0f, 1.0f - inset, 1.0f, 1.0f);
+   strip(0.0f, 0.0f, inset, 1.0f);
+   strip(1.0f - inset, 0.0f, 1.0f, 1.0f);
+}
+
 void draw_hud(ID3D11DeviceContext& dc, ID3D11RenderTargetView& rtv,
               const glm::uvec2 target_size, ID3D11ShaderResourceView& layer,
               const glm::uvec2 layer_size) noexcept
@@ -10253,27 +10912,113 @@ void draw_hud(ID3D11DeviceContext& dc, ID3D11RenderTargetView& rtv,
       body_scaled(first, hand.position);
    }
 
+   const auto add_zone_markers = [&]() {
+      if (!s.gesture_show_zones || !s.gesture_weapon_switch || !state.views_valid) return;
+
+      const Switch_zones zones = classify_switch_zones(head_tracking_position());
+      bool hand_valid = false;
+      const glm::vec3 hand = free_hand_position(hand_valid);
+      const Switch_zones hand_zones =
+         hand_valid ? classify_switch_zones(hand) : Switch_zones{};
+      const bool hip_hot = hand_zones.in_hip;
+      const bool shoulder_hot = hand_zones.in_shoulder && !hand_zones.in_hip;
+      const bool hip_left_hot =
+         hip_hot && glm::distance(hand, zones.hip_left) <= glm::distance(hand, zones.hip_right);
+      const bool shoulder_left_hot =
+         shoulder_hot &&
+         glm::distance(hand, zones.shoulder_left) <= glm::distance(hand, zones.shoulder_right);
+
+      const auto marker = [&](const glm::vec3 tracking, glm::vec4 color, const bool hot) {
+         const glm::vec3 center =
+            world.position + state.anchor_offset +
+            state.tracking_scale * tracking_to_world(tracking - state.tracking_reference);
+         const float size = (hot ? 0.080f : 0.055f) * state.tracking_scale;
+
+         if (hot) {
+            color = glm::mix(color, glm::vec4{1.0f, 1.0f, 1.0f, 1.0f}, 0.40f);
+            color.a = 1.0f;
+         }
+         else {
+            color.a = 0.78f;
+         }
+
+         quads.push_back({.center = center,
+                          .right = head_right * size,
+                          .up = head_up * size,
+                          .uv = {0.0f, 0.0f, 1.0f, 1.0f},
+                          .backing = false,
+                          .blended = true,
+                          .solid = true,
+                          .marker = true,
+                          .color = color});
+      };
+
+      // Orange: hip / next secondary. Cyan: shoulder / next primary.
+      marker(zones.hip_left, {1.0f, 0.48f, 0.06f, 1.0f}, hip_left_hot);
+      marker(zones.hip_right, {1.0f, 0.48f, 0.06f, 1.0f}, hip_hot && !hip_left_hot);
+      marker(zones.shoulder_left, {0.12f, 0.82f, 1.0f, 1.0f}, shoulder_left_hot);
+      marker(zones.shoulder_right, {0.12f, 0.82f, 1.0f, 1.0f},
+             shoulder_hot && !shoulder_left_hot);
+   };
+
    // The rest in front of the eyes (if wanted there), around the crosshair's region.
    if (!s.head_hud) {
+      add_zone_markers();
       draw_hud_quads(*state.device, dc, rtv, eyes_size(target_size), eye_view_projection,
                      layer, quads);
 
       return;
    }
 
-   const glm::vec3 center = head + head_forward * hud_overlay_distance;
-   const glm::vec3 right = head_right * (hud_tan.x * hud_overlay_distance * s.hud_size);
-   const glm::vec3 up = head_up * (hud_tan.y * hud_overlay_distance * s.hud_size);
+   if (s.head_hud_visor) {
+      const float distance = s.head_hud_visor_distance;
+      const float wrap_rad = s.head_hud_visor_wrap * std::numbers::pi_v<float> / 180.0f;
+      const float half_height = hud_tan.y * distance * s.hud_size;
+      const float arc_length = 2.0f * hud_tan.x * distance * s.hud_size;
+      const float radius = arc_length / std::max(wrap_rad, 0.10f);
 
-   if (crosshair_moved) {
-      quads.push_back(hud_piece({0.0f, 0.0f, 1.0f, cross.y}, center, right, up, u_scale));
-      quads.push_back(hud_piece({0.0f, cross.w, 1.0f, 1.0f}, center, right, up, u_scale));
-      quads.push_back(hud_piece({0.0f, cross.y, cross.x, cross.w}, center, right, up, u_scale));
-      quads.push_back(hud_piece({cross.z, cross.y, 1.0f, cross.w}, center, right, up, u_scale));
+      add_visor_shell(head, head_right, head_up, head_forward, distance, radius, wrap_rad,
+                      half_height, s.head_hud_visor_tint, s.head_hud_visor_frame, quads);
+
+      if (crosshair_moved) {
+         add_visor_piece({0.0f, 0.0f, 1.0f, cross.y}, head, head_right, head_up, head_forward,
+                         distance, radius, wrap_rad, half_height, u_scale,
+                         s.head_hud_visor_opacity, quads);
+         add_visor_piece({0.0f, cross.w, 1.0f, 1.0f}, head, head_right, head_up, head_forward,
+                         distance, radius, wrap_rad, half_height, u_scale,
+                         s.head_hud_visor_opacity, quads);
+         add_visor_piece({0.0f, cross.y, cross.x, cross.w}, head, head_right, head_up,
+                         head_forward, distance, radius, wrap_rad, half_height, u_scale,
+                         s.head_hud_visor_opacity, quads);
+         add_visor_piece({cross.z, cross.y, 1.0f, cross.w}, head, head_right, head_up,
+                         head_forward, distance, radius, wrap_rad, half_height, u_scale,
+                         s.head_hud_visor_opacity, quads);
+      }
+      else {
+         add_visor_piece({0.0f, 0.0f, 1.0f, 1.0f}, head, head_right, head_up, head_forward,
+                         distance, radius, wrap_rad, half_height, u_scale,
+                         s.head_hud_visor_opacity, quads);
+      }
    }
    else {
-      quads.push_back(hud_piece({0.0f, 0.0f, 1.0f, 1.0f}, center, right, up, u_scale));
+      const glm::vec3 center = head + head_forward * hud_overlay_distance;
+      const glm::vec3 right = head_right * (hud_tan.x * hud_overlay_distance * s.hud_size);
+      const glm::vec3 up = head_up * (hud_tan.y * hud_overlay_distance * s.hud_size);
+
+      if (crosshair_moved) {
+         quads.push_back(hud_piece({0.0f, 0.0f, 1.0f, cross.y}, center, right, up, u_scale));
+         quads.push_back(hud_piece({0.0f, cross.w, 1.0f, 1.0f}, center, right, up, u_scale));
+         quads.push_back(
+            hud_piece({0.0f, cross.y, cross.x, cross.w}, center, right, up, u_scale));
+         quads.push_back(
+            hud_piece({cross.z, cross.y, 1.0f, cross.w}, center, right, up, u_scale));
+      }
+      else {
+         quads.push_back(hud_piece({0.0f, 0.0f, 1.0f, 1.0f}, center, right, up, u_scale));
+      }
    }
+
+   add_zone_markers();
 
    draw_hud_quads(*state.device, dc, rtv, eyes_size(target_size), eye_view_projection,
                   layer, quads);
