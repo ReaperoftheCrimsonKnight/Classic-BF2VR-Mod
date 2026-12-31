@@ -7161,6 +7161,16 @@ void update_input() noexcept
    const bool right_pad_click = right_pad && gameplay && down(state.right_pad_click_action);
    const bool right_pad_middle = right_pad_click && glm::length(right_pad_position) < 0.5f;
 
+   // On a droideka the sprint input can also roll up / deploy. That click is then the
+   // roll, not a sprint or boost. Other vehicles keep their own sprint.
+   const bool droideka = melee::player_on_droideka();
+   const bool droideka_roll =
+      droideka && s.droideka_roll_on_sprint && gameplay &&
+      s.bind_sprint != static_cast<int>(Vr_input::none) && mapped_down(s.bind_sprint);
+
+   if (droideka_roll) sprint_click = false;
+   if (droideka && s.droideka_roll_on_sprint) state.sprint_latched = false;
+
    // Sprint: a click sprints until the stick is let go (or while held, see settings).
    if (s.sprint_toggle) {
       if (sprint_click && !state.sprint_click_down) state.sprint_latched = !state.sprint_latched;
@@ -7183,9 +7193,9 @@ void update_input() noexcept
    // Vehicles keep the classic physical buttons: the turn stick steers there.
    const bool crouch_button =
       gameplay && (vehicle ? down(state.crouch_action) : bound_down(Vr_bind::crouch));
-   const bool droideka = melee::player_on_droideka();
 
    if (crouch_button) hold(vehicle_layer ? control_view : control_crouch);
+   if (droideka_roll && !vehicle_layer) hold(control_crouch);
 
    update_body_crouch(dt, gameplay && !vehicle, move, crouch_button);
 

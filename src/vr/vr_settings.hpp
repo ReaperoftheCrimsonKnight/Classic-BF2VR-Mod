@@ -189,6 +189,8 @@ struct Settings {
    float droideka_eye_height = 0.8f;   // metres over the droideka's origin
    float droideka_eye_forward = 0.0f;  // metres along its heading
    float droideka_hide_radius = 1.0f;  // its own draws this close to its origin aren't drawn
+   // Droideka roll up / deploy also uses whatever input sprint is bound to.
+   bool droideka_roll_on_sprint = true;
    bool gesture_throw = true; // grenades: hold the left trigger, swing, let go
 
    // Weapon-switch gestures: the free hand's grip at the hip cycles the secondary

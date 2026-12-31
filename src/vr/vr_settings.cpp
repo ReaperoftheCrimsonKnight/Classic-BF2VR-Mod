@@ -111,6 +111,7 @@ auto entries() noexcept -> std::vector<Entry>
            Entry{"droideka_eye_height", &s.droideka_eye_height},
            Entry{"droideka_eye_forward", &s.droideka_eye_forward},
            Entry{"droideka_hide_radius", &s.droideka_hide_radius},
+           Entry{"droideka_roll_on_sprint", nullptr, &s.droideka_roll_on_sprint},
            Entry{"gesture_throw", nullptr, &s.gesture_throw},
            Entry{"gesture_weapon_switch", nullptr, &s.gesture_weapon_switch},
            Entry{"gesture_hip_radius", &s.gesture_hip_radius},
@@ -930,6 +931,12 @@ auto draw_panel(ID3D11Device& device, ID3D11DeviceContext& dc, ID3D11RenderTarge
             apply_classic_bindings(s);
             changed = true;
          }
+
+         changed |= ImGui::Checkbox("Droideka roll / deploy uses the sprint input",
+                                    &s.droideka_roll_on_sprint);
+         ImGui::TextWrapped("On a droideka, the sprint input also rolls up or deploys. "
+                            "The turn stick click still rolls while the droideka is "
+                            "using vehicle controls. Other vehicles are unchanged.");
       }
 
       if (ImGui::CollapsingHeader("Gestures", ImGuiTreeNodeFlags_DefaultOpen)) {

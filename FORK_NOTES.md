@@ -24,6 +24,12 @@ While the scope is up, turn stick up / down still change scope zoom instead of j
 
 Vehicles keep the classic physical buttons (B still jumps / lands, the turn stick still steers, left grip still opens the vehicle layer). On-foot remapping does not change vehicle steering.
 
+On a droideka, roll up / deploy still uses the turn stick click while the droideka is on vehicle controls. With `droideka_roll_on_sprint` on (the default), the input assigned to sprint also rolls or deploys. That click does not also sprint or boost. Other vehicles and starfighters are unchanged. Droideka movement is unchanged.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `droideka_roll_on_sprint` | 1 | Droideka roll / deploy also uses the sprint input |
+
 ## Remappable controls
 
 In the VR panel, **Controls** lets you assign each game control to a controller input:
